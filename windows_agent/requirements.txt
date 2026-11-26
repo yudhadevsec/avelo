@@ -1,0 +1,13 @@
+# Muse Remote Agent v1 - Windows 11
+# Install: pip install -r requirements.txt
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+# Windows-only: screenshot. Guarded in agent.py,
+# so a missing install on Linux only disables those endpoints.
+# Mouse/keyboard now use Win32 ctypes, no pynput, no extra package.
+mss==10.0.0
+Pillow==11.1.0
+PyYAML==6.0.2
+python-multipart==0.0.20
+websockets==14.1

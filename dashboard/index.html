@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muse Remote Agent - Control Panel</title>
+<style>
+  body{font-family:system-ui,Segoe UI,Arial,sans-serif;background:#0b1220;color:#e5e7eb;margin:0;padding:16px}
+  h1{font-size:20px;margin:0 0 4px} .sub{color:#9ca3af;font-size:13px;margin-bottom:16px}
+  .card{background:#111827;border:1px solid #1f2937;border-radius:10px;padding:14px;margin-bottom:14px}
+  label{display:block;font-size:12px;color:#9ca3af;margin:8px 0 4px}
+  input,textarea,select{width:100%;box-sizing:border-box;background:#0f172a;color:#e5e7eb;border:1px solid #334155;border-radius:6px;padding:8px}
+  button{background:#2563eb;color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer;margin:4px 4px 0 0}
+  button.danger{background:#b91c1c} button.ghost{background:#334155}
+  #screen{width:100%;border:1px solid #334155;border-radius:6px;cursor:crosshair;background:#000}
+  pre{background:#0f172a;border:1px solid #1f2937;border-radius:6px;padding:10px;white-space:pre-wrap;max-height:300px;overflow:auto}
+  .row{display:flex;gap:12px;flex-wrap:wrap}.row>.card{flex:1;min-width:280px}
+  .ok{color:#4ade80}.err{color:#f87171}
+</style>
+</head>
+<body>
+<h1>🔵 Muse Remote Agent - Control Panel</h1>
+<div class="sub">Owner-authorized access to your own Windows 11 PC only. Token auth on every request. Stop the agent on the PC any time to cut access instantly.</div>
+
+<div class="card">
+  <label>Agent URL (Tailscale IP or localhost) - e.g. http://100.64.0.5:8765</label>
+  <input id="host" value="http://127.0.0.1:8765">
+  <label>Bearer token (from token.txt on the PC)</label>
+  <input id="token" type="password" placeholder="paste token here">
+  <div>
+    <button onclick="checkStatus()">Connect / Status</button>
+    <button class="ghost" onclick="startLive()">Start live stream</button>
+    <button class="ghost" onclick="stopLive()">Stop live</button>
+    <button class="danger" onclick="alert('Kill-switch is on the PC: Ctrl+C in the agent window, or run uninstall.ps1. This panel cannot override it.')">Kill-switch info</button>
+  </div>
+  <div id="status">Not connected.</div>
+</div>
+
+<div class="row">
+  <div class="card">
+    <h3>Live screen</h3>
+    <img id="screen" alt="Live screen - click to move mouse, double-click to click">
+    <div><button onclick="refreshShot()">Refresh screenshot</button></div>
+    <label>Type text (sent as keystrokes)</label>
+    <input id="typeText" placeholder="type here, then press Send keys">
+    <button onclick="sendKeys()">Send keys</button>
+    <button class="ghost" onclick="sendSpecial('enter')">Enter</button>
+    <button class="ghost" onclick="sendSpecial('ctrl','l')">Ctrl+L</button>
+  </div>
+  <div class="card">
+    <h3>Run command (PowerShell)</h3>
+    <textarea id="cmd" rows="3" placeholder="Get-Process | Select-Object -First 5 Name, CPU"></textarea>
+    <button onclick="runShell()">Run</button>
+    <pre id="shellOut">-</pre>
+    <h3>Launch app</h3>
+    <input id="appName" placeholder="notepad  /  calc  /  chrome">
+    <button onclick="launchApp()">Launch</button>
+    <h3>Files (allowed roots only)</h3>
+    <input id="filePath" placeholder="leave blank for root listing">
+    <button onclick="listFiles()">List</button>
+    <pre id="filesOut">-</pre>
+  </div>
+</div>
+
+<script>
+let liveTimer=null, liveWs=null;
+function base(){ return document.getElementById('host').value.replace(/\/$/,''); }
+function token(){ return document.getElementById('token').value.trim(); }
+function headers(){ return {'Authorization':'Bearer '+token(),'Content-Type':'application/json'}; }
+async function api(path, opts={}){
+  const r = await fetch(base()+path, {...opts, headers: headers()});
+  if(!r.ok) throw new Error(r.status+' '+r.statusText+' - '+(await r.text()).slice(0,300));
+  return r;
+}
+async function checkStatus(){
+  try{ const r=await api('/status'); const j=await r.json();
+    document.getElementById('status').innerHTML='<span class="ok">Connected</span> - '+j.os+' · screen '+j.screen.width+'x'+j.screen.height+' · uptime '+j.uptime_seconds+'s';
+  }catch(e){ document.getElementById('status').innerHTML='<span class="err">Failed: '+e.message+'</span>'; }
+}
+async function refreshShot(){
+  try{ const r=await api('/screenshot?quality=70'); const b=await r.blob();
+    document.getElementById('screen').src=URL.createObjectURL(b);
+  }catch(e){ alert('Screenshot failed: '+e.message); }
+}
+function startLive(){
+  stopLive();
+  const wsUrl = base().replace(/^http/,'ws') + '/live?token=' + encodeURIComponent(token());
+  liveWs = new WebSocket(wsUrl);
+  liveWs.onmessage = ev => { const d=JSON.parse(ev.data);
+    if(d.type==='frame') document.getElementById('screen').src='data:image/jpeg;base64,'+d.image;
+    if(d.type==='error') console.warn(d.detail);
+  };
+  liveWs.onerror = ()=> alert('Live stream failed - check host/token, and that the agent is running.');
+}
+function stopLive(){ if(liveWs){liveWs.close(); liveWs=null;} }
+// Click on the screenshot = move + click at the scaled coordinates.
+document.getElementById('screen').addEventListener('click', async ev=>{
+  const img=ev.target, rect=img.getBoundingClientRect();
+  const scaleX = img.naturalWidth/rect.width, scaleY = img.naturalHeight/rect.height;
+  const x=Math.round((ev.clientX-rect.left)*scaleX), y=Math.round((ev.clientY-rect.top)*scaleY);
+  try{ await api('/mouse',{method:'POST',body:JSON.stringify({x,y,click:'left'})}); refreshShot(); }
+  catch(e){ alert('Mouse failed: '+e.message); }
+});
+async function sendKeys(){
+  const t=document.getElementById('typeText').value; if(!t) return;
+  try{ await api('/keyboard',{method:'POST',body:JSON.stringify({text:t})}); document.getElementById('typeText').value=''; refreshShot(); }
+  catch(e){ alert('Keyboard failed: '+e.message); }
+}
+async function sendSpecial(...keys){
+  try{ await api('/keyboard',{method:'POST',body:JSON.stringify({keys})}); refreshShot(); }
+  catch(e){ alert('Keyboard failed: '+e.message); }
+}
+async function runShell(){
+  const command=document.getElementById('cmd').value; if(!command.trim()) return;
+  document.getElementById('shellOut').textContent='Running…';
+  try{ const r=await api('/shell',{method:'POST',body:JSON.stringify({command,timeout:30})});
+    const j=await r.json(); document.getElementById('shellOut').textContent='exit '+j.exit_code+'\n'+(j.stdout||'')+(j.stderr?'\n[stderr]\n'+j.stderr:'');
+  }catch(e){ document.getElementById('shellOut').textContent='Failed: '+e.message; }
+}
+async function launchApp(){
+  const name=document.getElementById('appName').value; if(!name.trim()) return;
+  try{ await api('/apps/launch',{method:'POST',body:JSON.stringify({name})}); alert('Launched: '+name); refreshShot(); }
+  catch(e){ alert('Launch failed: '+e.message); }
+}
+async function listFiles(){
+  const p=document.getElementById('filePath').value;
+  try{ const r=await api('/files?path='+encodeURIComponent(p)); const j=await r.json();
+    document.getElementById('filesOut').textContent=JSON.stringify(j,null,2);
+  }catch(e){ document.getElementById('filesOut').textContent='Failed: '+e.message; }
+}
+</script>
+</body>
+</html>

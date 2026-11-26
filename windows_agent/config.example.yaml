@@ -1,0 +1,32 @@
+# Muse Remote Agent v1.4 - example config
+# Copy to config.yaml and edit. The agent reads env vars first;
+# this file is documentation of the supported settings.
+#
+# Environment variables (set in PowerShell before starting, or in the installer):
+#   CONNOR_AGENT_TOKEN   Bearer token (generated on first run if missing)
+#   Session: one agent holds a session at a time (POST /session/claim).
+#   Identity headers: X-Agent-Name, X-Agent-Task. Idle timeout 600s.
+#   CONNOR_AGENT_HOST    Bind address. Default 127.0.0.1 (localhost only).
+#                        Set to 0.0.0.0 ONLY behind Tailscale / a tunnel.
+#   CONNOR_AGENT_PORT    Default 8765
+#   CONNOR_ALLOWED_ROOTS Semicolon-separated folders for /files.
+#                        Default: Documents;Downloads;Desktop
+#   CONNOR_CORS_ORIGINS Comma-separated origins allowed to call the API.
+#                        Default: http://127.0.0.1:8765,http://localhost:8765
+
+agent_host: "127.0.0.1"
+agent_port: 8765
+allowed_roots:
+  - "%USERPROFILE%\\Documents"
+  - "%USERPROFILE%\\Downloads"
+  - "%USERPROFILE%\\Desktop"
+cors_origins:
+  - "http://127.0.0.1:8765"
+  - "http://localhost:8765"
+# Live-stream frame rate (frames per second, 1-5). Higher = more bandwidth.
+live_fps: 2
+# Shell commands containing any of these substrings are refused (agent.py BLOCKED_SHELL).
+blocked_shell_patterns:
+  - "format "
+  - "bcdedit"
+  - "shutdown /s"
