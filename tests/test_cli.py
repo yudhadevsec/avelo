@@ -42,7 +42,7 @@ def test_port_busy_by_other_is_not_running(tmp_path, monkeypatch, capsys):
     assert ctl.cmd_status(type("A", (), {})()) == 1
     out = capsys.readouterr().out
     assert "RUNNING" not in out
-    assert "8765" in out and "agent lama" in out
+    assert "8765" in out and "program lain" in out
 
 
 def test_status_200_with_wrong_pid_is_other(tmp_path, monkeypatch):
@@ -86,7 +86,7 @@ def test_menu_exit_stops_agent(tmp_path, monkeypatch):
                         lambda args: calls.append("stop") or 0)
     monkeypatch.setattr(menu.agentctl, "probe_status",
                         lambda: {"state": "stopped", "data": None})
-    answers = iter(["7"])
+    answers = iter(["8"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     assert menu.main() == 0
     assert calls == ["stop"]
@@ -101,17 +101,18 @@ def test_menu_header_and_choices(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(menu.agentctl, "header_info", lambda probe=None: {
         "status": "STOPPED", "address": "100.64.1.2", "port": 8765,
         "admin": True})
-    answers = iter(["7"])
+    answers = iter(["8"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     menu.main()
     out = capsys.readouterr().out
     assert "Avelo" in out
     assert "Status: STOPPED" in out
     assert "100.64.1.2:8765" in out
-    assert "Admin: ya" in out
+    assert "Admin: Ya" in out
     for label in ["1. Start", "2. Status", "3. Stop", "4. Pairing",
-                  "5. Logs", "6. Rotate Token", "7. Keluar",
-                  "8. Settings", "9. Approval"]:
+                  "5. Guide", "6. Bahasa / Language", "7. Advanced Mode",
+                  "8. Keluar",
+                  "Jenis Izin:", "Mode: Easy"]:
         assert label in out
     assert "Muse" not in out and "Connor" not in out
 

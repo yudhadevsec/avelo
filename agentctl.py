@@ -1,7 +1,12 @@
 """CLI lokal Avelo."""
 from __future__ import annotations
-import argparse, hashlib, ipaddress, json, os, secrets, socket, subprocess, sys, time, urllib.error, urllib.request
+import argparse, hashlib, re, ipaddress, json, os, secrets, socket, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
+
+import i18n
+
+def L(en, id_text):
+    return en if i18n.language() == "en" else id_text
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = Path(os.environ.get("AGENT_REMOTE_CONFIG", BASE_DIR / "config.json"))
@@ -17,10 +22,23 @@ CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clie
 PERMISSIONS_FILE = Path(os.environ.get("AGENT_REMOTE_PERMISSIONS_FILE", BASE_DIR / "permissions.json"))
 TASKS_FILE = Path(os.environ.get("AGENT_REMOTE_TASKS_FILE", BASE_DIR / "tasks.json"))
 WATCHDOG_FILE = Path(os.environ.get("AGENT_REMOTE_WATCHDOG_FILE", BASE_DIR / "watchdog.py"))
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROLES = ("owner", "operator", "viewer", "auditor")
 MODES = ("strict", "balanced", "free")
+_cache = {}
+
+def _cached(key, ttl, fn):
+    now = time.monotonic()
+    hit = _cache.get(key)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    value = fn()
+    _cache[key] = (now, value)
+    return value
+
+def clear_cache():
+    _cache.clear()
 
 def hidden_subprocess_kwargs(is_windows=None):
     """Kwargs agar helper Windows tidak memunculkan jendela console."""
@@ -74,7 +92,7 @@ def is_admin():
     except AttributeError:
         return False
 
-def detect_tailscale_ip():
+def _detect_tailscale_ip_uncached():
     env_ip = os.environ.get("AGENT_REMOTE_TAILSCALE_IP", "").strip()
     candidates = [env_ip]
     for command in (["tailscale", "ip", "-4"], ["tailscale.exe", "ip", "-4"]):
@@ -91,6 +109,9 @@ def detect_tailscale_ip():
         except ValueError:
             continue
     return ""
+
+def detect_tailscale_ip():
+    return _cached('tailscale', 30, _detect_tailscale_ip_uncached)
 
 def configured_port():
     state, config = read_json(STATE_FILE), read_json(CONFIG_FILE)
@@ -152,7 +173,7 @@ def agent_urls():
 def agent_url():
     return agent_urls()[0]
 
-def request(path, method="GET", body=None, timeout=2, base=None):
+def request(path, method="GET", body=None, timeout=0.6, base=None):
     try:
         token = TOKEN_FILE.read_text(encoding="utf-8").strip() if TOKEN_FILE.exists() else ""
     except OSError:
@@ -340,7 +361,7 @@ def clean_runtime_files():
         try: path.unlink(missing_ok=True)
         except OSError: pass
 
-def probe_status():
+def _probe_status_uncached():
     """Bedakan agent CLI ini, agent lama/proses lain di port yang sama, dan mati.
 
     state: running | other | not_answering | stopped
@@ -372,9 +393,49 @@ def probe_status():
         return {"state": "other", "data": None}
     return {"state": "stopped", "data": None}
 
+def probe_status():
+    return _cached('probe', 1.5, _probe_status_uncached)
+
 def status_data():
     probe = probe_status()
     return probe["data"] if probe["state"] == "running" else None
+
+def color_status(label, env=None, is_tty=None):
+    """RUNNING hijau cerah, STOPPED merah cerah, ANSI true colour.
+
+    Hormati NO_COLOR dan TERM=dumb. Output bukan terminal tetap
+    polos supaya log dan pipe bersih dari escape.
+    """
+    environ = os.environ if env is None else env
+    if "NO_COLOR" in environ or environ.get("TERM") == "dumb":
+        return label
+    if is_tty is None:
+        is_tty = getattr(sys.stdout, "isatty", lambda: False)()
+    if not is_tty:
+        return label
+    colors = {"RUNNING": "0;230;118", "STOPPED": "255;82;82",
+              "TIDAK MENJAWAB": "255;193;7"}
+    color = colors.get(label)
+    if not color:
+        return label
+    return "\033[1;38;2;%sm%s\033[0m" % (color, label)
+
+def color_text(label, color, env=None, is_tty=None, bold=True):
+    """Teks berwarna cerah dan bold, hormati NO_COLOR."""
+    environ = os.environ if env is None else env
+    if "NO_COLOR" in environ or environ.get("TERM") == "dumb":
+        return label
+    if is_tty is None:
+        is_tty = getattr(sys.stdout, "isatty", lambda: False)()
+    if not is_tty:
+        return label
+    weight = "1;" if bold else ""
+    return "\033[%s38;2;%sm%s\033[0m" % (weight, color, label)
+
+
+def bold_text(label, env=None, is_tty=None):
+    return color_text(label, "255;255;255", env=env, is_tty=is_tty)
+
 
 def header_info(probe=None):
     probe = probe or probe_status()
@@ -391,10 +452,10 @@ def header_info(probe=None):
             "pending_approvals": data.get("pending_approvals")}
 
 def print_running(data):
-    print("Status: RUNNING")
-    print("Alamat: %s:%s" % (data.get("bind_host"), data.get("port")))
-    print("Admin:", "ya" if data.get("is_admin") else "tidak")
-    if data.get("warning"): print("Peringatan:", data["warning"])
+    print("Status:", color_status("RUNNING"))
+    print("%s: %s:%s" % (L("Address", "Alamat"), data.get("bind_host"), data.get("port")))
+    print("Admin:", L("Yes", "Ya") if data.get("is_admin") else L("No", "Tidak"))
+    if data.get("warning"): print(L("Warning:", "Peringatan:"), data["warning"])
 
 def audit_local(action, detail=""):
     entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -412,8 +473,115 @@ def _permission_store():
     return rbac.PermissionStore(PERMISSIONS_FILE)
 
 
+# Nama yang dilihat user. Kunci internal owner, operator, viewer,
+# auditor tetap dipakai API dan log, tidak ditampilkan di menu.
+ROLE_LABEL = {
+    "owner": "Full Access",
+    "operator": "Control",
+    "viewer": "View Only",
+    "auditor": "Log Only",
+}
+ROLE_PLAIN = {
+    "id": {
+        "owner": "Full Access: boleh semua, termasuk mengatur izin",
+        "operator": "Control: boleh mengendalikan layar dan menjalankan perintah",
+        "viewer": "View Only: hanya boleh melihat status dan layar",
+        "auditor": "Log Only: hanya boleh melihat status, catatan, dan laporan",
+    },
+    "en": {
+        "owner": "Full Access: everything, including permission settings",
+        "operator": "Control: control the screen and run commands",
+        "viewer": "View Only: view status and screen only",
+        "auditor": "Log Only: view status, logs, and reports only",
+    },
+}
+ROLE_ALIASES = {
+    "owner": "owner", "full": "owner", "full-access": "owner",
+    "full_access": "owner", "fullaccess": "owner",
+    "operator": "operator", "control": "operator",
+    "viewer": "viewer", "view": "viewer", "view-only": "viewer",
+    "view_only": "viewer", "viewonly": "viewer",
+    "auditor": "auditor", "log": "auditor", "log-only": "auditor",
+    "log_only": "auditor", "logonly": "auditor",
+}
+MODE_PLAIN = {
+    "id": {
+        "strict": "Strict: selalu minta izin dulu untuk aksi berisiko",
+        "balanced": "Balanced: aksi biasa langsung jalan, aksi berisiko "
+                    "minta izin dulu, aksi berbahaya ditolak",
+        "free": "Free: semua aksi yang diizinkan langsung jalan, "
+                "aksi berbahaya tetap ditolak",
+    },
+    "en": {
+        "strict": "Strict: always ask first for risky actions",
+        "balanced": "Balanced: normal actions run, risky actions ask "
+                    "first, dangerous actions are denied",
+        "free": "Free: allowed actions run at once, "
+                "dangerous actions are still denied",
+    },
+}
+
+
+def normalize_role(role):
+    """Nama level akses user atau kunci internal menjadi kunci internal."""
+    return ROLE_ALIASES.get(str(role or "operator").strip().lower())
+
+
+def role_label(role):
+    """Nama level akses yang familiar untuk menu."""
+    return ROLE_LABEL.get(normalize_role(role) or "", "Control")
+
+
+def role_plain(role):
+    """Level akses dengan penjelasan sederhana satu baris."""
+    return ROLE_PLAIN[i18n.language()].get(normalize_role(role) or "operator")
+
+
+def mode_label(mode):
+    """Nama Jenis Izin saja, tanpa penjelasan, untuk menu utama."""
+    return {"strict": "Strict", "balanced": "Balanced",
+            "free": "Free"}.get(str(mode or "balanced").lower(), "Balanced")
+
+
+def mode_plain(mode):
+    """Jenis Izin dengan penjelasan sederhana satu baris."""
+    return MODE_PLAIN[i18n.language()].get(
+        str(mode or "balanced").lower(),
+        str(mode or "Balanced").capitalize())
+
+
+def action_plain(action_type):
+    """Jenis aksi dalam bahasa sehari-hari untuk menu izin."""
+    kind = str(action_type or "").lower()
+    rules = [
+        ("service", "mengatur layanan Windows"),
+        ("shell", "menjalankan perintah"),
+        ("command", "menjalankan perintah"),
+        ("process", "mengatur program yang jalan"),
+        ("kill", "menghentikan program"),
+        ("file", "mengubah file"),
+        ("upload", "mengirim file"),
+        ("network", "mengatur jaringan"),
+        ("firewall", "mengatur firewall"),
+        ("gui", "mengendalikan layar"),
+        ("click", "mengendalikan layar"),
+        ("mouse", "mengendalikan layar"),
+        ("keyboard", "mengendalikan layar"),
+        ("screenshot", "melihat layar"),
+        ("stop", "menghentikan Avelo"),
+    ]
+    for marker, label in rules:
+        if marker in kind:
+            return label
+    return "aksi %s" % (action_type or "lainnya")
+
+
 def settings_data():
-    """Setting dari agent bila jalan, else dari file lokal."""
+    """Setting dari agent bila jalan, else dari file lokal, dengan cache singkat."""
+    return _cached("settings", 1.5, _settings_data_uncached)
+
+
+def _settings_data_uncached():
     port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
     code, data = request("/settings", base="http://127.0.0.1:%s" % port)
     if code == 200 and data.get("mode"):
@@ -422,9 +590,10 @@ def settings_data():
 
 
 def set_permission_mode(mode):
+    clear_cache()
     mode = str(mode or "").strip().lower()
     if mode not in MODES:
-        print("Mode tidak dikenal. Pilih strict, balanced, atau free.")
+        print("Jenis Izin tidak dikenal. Pilih Strict, Balanced, atau Free.")
         return 2
     port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
     code, data = request("/settings/mode", "POST", {"mode": mode},
@@ -432,11 +601,12 @@ def set_permission_mode(mode):
     if code != 200:
         _permission_store().set_mode(mode)
         audit_local("settings.mode", "mode=%s via=menu" % mode)
-    print("Mode izin:", mode)
+    print("Jenis Izin sekarang:", mode_plain(mode))
     return 0
 
 
 def revoke_forever(role="", action_type="", all_grants=False):
+    clear_cache()
     port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
     code, data = request("/settings/revoke-forever", "POST",
                          {"role": role, "action_type": action_type,
@@ -448,18 +618,19 @@ def revoke_forever(role="", action_type="", all_grants=False):
         audit_local("settings.revoke_forever",
                     "role=%s action_type=%s removed=%s via=menu" % (
                         role, action_type, data.get("removed")))
-    print("Izin forever dicabut:", data.get("removed", 0))
+    print("Izin tetap dicabut:", data.get("removed", 0))
     return 0
 
 
 def clear_session_grants():
+    clear_cache()
     port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
     code, data = request("/settings/clear-session", "POST", {},
                          base="http://127.0.0.1:%s" % port)
     if code != 200:
-        print("Agent belum jalan. Izin session hanya hidup selama agent jalan.")
+        print("Avelo belum jalan. Izin sementara hanya berlaku selama Avelo jalan.")
         return 1
-    print("Izin session dibersihkan:", data.get("removed", 0))
+    print("Izin sementara dihapus:", data.get("removed", 0))
     return 0
 
 
@@ -502,49 +673,51 @@ def decide_approval(approval_id, decision, pin=""):
         base="http://127.0.0.1:%s" % port)
     if code == 200:
         approval = data.get("approval") or {}
-        print("Approval %s: %s (%s)" % (
-            approval_id, approval.get("status"), approval.get("decision")))
+        labels = {"allow_once": L("allowed this once", "diizinkan sekali ini saja"),
+                  "always_allow": L("always allowed while Avelo runs", "selalu diizinkan selama Avelo jalan"),
+                  "always_allow_forever": L("always allowed", "selalu diizinkan"),
+                  "deny": L("denied", "ditolak")}
+        print(L("Permission request %s.", "Permintaan izin %s.") % labels.get(
+            approval.get("decision"), approval.get("status")))
         return 0
-    print("Keputusan gagal:", data.get("detail") or code or "agent belum jalan")
+    print(L("Decision failed:", "Keputusan gagal:"), data.get("detail") or code or L("agent is not running", "agent belum jalan"))
     return 1
 
 
 def print_settings():
     data = settings_data()
-    print("Mode izin:", data.get("mode"))
-    print("Strict: kuning dan merah minta persetujuan, always allow tidak ada.")
-    print("Balanced: hijau bebas, kuning minta persetujuan, merah diblokir.")
-    print("Free: semua dalam scope bebas, merah tetap diblokir.")
+    print(L("Permission Type:", "Jenis Izin:"), mode_plain(data.get("mode")))
     print()
-    print("Always allow session:")
+    print(L("Temporary permissions:", "Izin sementara:"))
     grants = data.get("always_allow") or []
     if grants:
         for item in grants:
-            print("- %s / %s" % (item.get("role"), item.get("action_type")))
+            print(L("- %s may %s", "- %s boleh %s") % (
+                role_label(item.get("role")),
+                action_plain(item.get("action_type"))))
     else:
-        print("- Tidak ada.")
-    print("Always allow forever:")
+        print(L("- None.", "- Tidak ada."))
+    print(L("Permanent permissions:", "Izin tetap:"))
     grants = data.get("always_allow_forever") or []
     if grants:
         for index, item in enumerate(grants, 1):
-            print("%d. %s / %s oleh %s" % (
-                index, item.get("role"), item.get("action_type"),
+            print(L("%d. %s may %s, granted by %s", "%d. %s boleh %s, diberikan oleh %s") % (
+                index, role_label(item.get("role")),
+                action_plain(item.get("action_type")),
                 item.get("granted_by") or "Owner"))
     else:
-        print("- Tidak ada.")
+        print(L("- None.", "- Tidak ada."))
     print()
-    print("Token client:")
+    print(L("Connected:", "Terhubung:"))
     clients = client_roles()
     if clients:
         for item in clients:
-            print("- %s role=%s scopes=%s%s" % (
-                item.get("name"), item.get("role"),
-                ",".join(item.get("scopes") or []),
-                " disabled" if item.get("disabled") else ""))
+            print("- %s, %s%s" % (
+                item.get("name"), role_plain(item.get("role")),
+                L(", disabled", ", sedang dimatikan") if item.get("disabled") else ""))
     else:
-        print("- Belum ada pairing.")
+        print(L("- None yet. Use the Pairing menu.", "- Belum ada. Pakai menu Pairing."))
     return data
-
 
 def cmd_settings(args):
     if getattr(args, "mode", ""):
@@ -563,20 +736,166 @@ def cmd_settings(args):
 def cmd_approvals(args):
     approvals = pending_approvals()
     if not approvals:
-        print("Tidak ada approval menunggu.")
+        print(L("No pending permission requests.", "Tidak ada permintaan izin menunggu."))
         return 0
     for item in approvals:
-        print("- %s task=%s role=%s peminta=%s sisa=%d detik" % (
-            item.get("id"), item.get("task_id") or "-",
-            item.get("role") or "operator", item.get("requested_by"),
+        print(L("- Request %s from %s, %s, %d seconds left", "- Permintaan %s dari %s, %s, sisa %d detik") % (
+            item.get("id"), item.get("requested_by"),
+            role_plain(item.get("role")),
             int(item.get("remaining_seconds") or 0)))
-        print("  aksi:", str(item.get("action") or "")[:200])
+        print(L("  Requested:", "  Yang diminta:"), str(item.get("action") or "")[:200])
     return 0
 
 
 def cmd_approve(args):
     return decide_approval(args.approval_id, args.decision, args.pin)
 
+
+def firewall_rule_ok(port=None, runner=None):
+    """Cek aturan firewall Avelo. Hanya Windows yang bisa membuktikan."""
+    if os.name != "nt":
+        return False, "Hanya bisa dicek di Windows."
+    run = runner or (lambda cmd: subprocess.run(
+        cmd, capture_output=True, text=True, timeout=15,
+        **hidden_subprocess_kwargs()))
+    try:
+        result = run(["netsh", "advfirewall", "firewall", "show", "rule",
+                      "name=Avelo"])
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "Cek firewall gagal: %s" % exc
+    text = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 0 or "Avelo" not in text:
+        return False, "Belum ada."
+    if port and str(port) not in text:
+        return False, "Aturan firewall ada, tapi port %s tidak terbaca." % port
+    return True, "Siap."
+
+
+def _guide_check(name, ok, detail, fix):
+    return {"name": name, "ok": bool(ok), "detail": str(detail or ""),
+            "fix": "" if ok else str(fix or "")}
+
+
+def guide_checks(probes=None):
+    """Cek kesiapan Avelo. probes bisa disuntik untuk tes.
+
+    Kunci probes: admin, tailscale_ip, probe, firewall, clients,
+    mode, ocr, ui. Nilai bawaan membaca mesin ini.
+    """
+    probes = probes or {}
+    admin = probes.get("admin", is_admin())
+    tailscale_ip = probes.get("tailscale_ip", detect_tailscale_ip())
+    probe = probes.get("probe") or probe_status()
+    data = probe.get("data") or {}
+    port = data.get("port") or configured_port()
+    address = data.get("bind_host") or tailscale_ip or ""
+    if "firewall" in probes:
+        firewall_ok, firewall_detail = probes["firewall"]
+    else:
+        firewall_ok, firewall_detail = firewall_rule_ok(port)
+    clients = probes.get("clients", client_roles())
+    mode = probes.get("mode") or settings_data().get("mode") or ""
+    if "ocr" in probes:
+        ocr = probes["ocr"]
+    else:
+        try:
+            import ocr_windows
+            ocr = ocr_windows.ocr_status()
+        except Exception as exc:
+            ocr = {"available": False, "reason": str(exc)}
+    if "ui" in probes:
+        ui = probes["ui"]
+    else:
+        try:
+            import ui_automation
+            ui = ui_automation.ui_status()
+        except Exception as exc:
+            ui = {"available": False, "reason": str(exc)}
+    roles = sorted({str(c.get("role") or "operator") for c in clients})
+    checks = [
+        _guide_check("Admin", admin,
+                     L("Yes.", "Ya.") if admin
+                     else L("Not yet.", "Belum."),
+                     L("Close the menu, open Start.bat, click Yes.", "Tutup menu, buka Start.bat, klik Yes.")),
+        _guide_check("Tailscale", bool(tailscale_ip),
+                     "%s." % tailscale_ip if tailscale_ip
+                     else L("Not connected.", "Belum terhubung."),
+                     L("Open Tailscale and sign in.", "Buka Tailscale dan login.")),
+        _guide_check(L("Address", "Alamat"), bool(address and port),
+                     "%s:%s" % (address, port) if address
+                     else L("Address unknown.", "Alamat belum diketahui."),
+                     L("Choose Start, then check again.", "Pilih Start, lalu cek lagi.")),
+        _guide_check(L("Avelo running", "Avelo berjalan"), probe.get("state") == "running",
+                     L("RUNNING, version %s.", "RUNNING, versi %s.") % data.get("version")
+                     if probe.get("state") == "running"
+                     else L("Not running.", "Belum berjalan."),
+                     L("Choose Start. If it fails, open Advanced Mode, then Logs.", "Pilih Start. Bila gagal, buka Advanced Mode lalu Logs.")),
+        _guide_check("Firewall", firewall_ok, firewall_detail,
+                     L("Choose Start as administrator.", "Pilih Start sebagai administrator.")),
+        _guide_check("Pairing", bool(clients),
+                     L("%d connected.", "%d sudah terhubung.") % len(clients) if clients
+                     else L("None connected yet.", "Belum ada yang terhubung."),
+                     L("Choose 4. Pairing, then share the code.", "Pilih 4. Pairing, lalu beri kodenya.")),
+        _guide_check(L("Access Level", "Level Akses"), bool(roles) and all(r in ROLES for r in roles),
+                     "%s." % "; ".join(role_label(r) for r in roles) if roles
+                     else L("None connected yet.", "Belum ada yang terhubung."),
+                     L("Choose Pairing, then set the Access Level.", "Pilih Pairing, lalu tentukan Level Akses.")),
+        _guide_check(L("Permission Type", "Jenis Izin"), mode in MODES,
+                     mode_plain(mode) + "." if mode in MODES
+                     else L("Unknown Permission Type: %s", "Jenis Izin tidak dikenal: %s") % mode,
+                     L("Open Advanced Mode, then Permission Settings.", "Buka Advanced Mode, lalu Pengaturan Izin.")),
+        _guide_check(L("Read screen text", "Baca teks layar"), bool(ocr.get("available")),
+                     L("Ready, language %s.", "Siap, bahasa %s.") % ocr.get("language")
+                     if ocr.get("available")
+                     else str(ocr.get("reason") or L("OCR is not ready.", "OCR belum siap.")),
+                     L("Install a Windows OCR language, then check again.", "Pasang bahasa OCR Windows, lalu cek lagi.")),
+        _guide_check(L("Read display", "Baca tampilan"), bool(ui.get("available")),
+                     L("Ready.", "Siap.") if ui.get("available")
+                     else str(ui.get("reason") or L("UI Automation is not ready.", "UI Automation belum siap.")),
+                     L("Run on Windows 10 or 11.", "Jalankan di Windows 10 atau 11.")),
+    ]
+    ready = all(check["ok"] for check in checks)
+    return {"ready": ready, "checks": checks,
+            "summary": "Ready to set" if ready else
+            L("%d of %d checks not passed.", "%d dari %d cek belum lulus.") % (
+                sum(1 for c in checks if not c["ok"]), len(checks))}
+
+
+def guide_status_label(check, env=None, is_tty=None):
+    """[OK] hijau cerah bold, peringatan kuning, gagal merah.
+
+    Status peringatan dari kunci level warn atau warning.
+    Belum diatur dan gagal sama-sama merah cerah bold.
+    """
+    level = str(check.get("level") or "").lower()
+    if check.get("ok"):
+        return color_text("[OK]", "0;230;118", env=env, is_tty=is_tty)
+    if level in ("warn", "warning", "peringatan"):
+        return color_text(L("[WARNING]", "[PERINGATAN]"), "255;193;7",
+                          env=env, is_tty=is_tty)
+    return color_text(L("[NOT READY]", "[BELUM]"), "255;82;82", env=env, is_tty=is_tty)
+
+
+def print_guide(result=None):
+    result = result or guide_checks()
+    print("Guide Avelo")
+    print()
+    for check in result["checks"]:
+        print("%s %s: %s" % (guide_status_label(check),
+                             check["name"], check["detail"]))
+        if not check["ok"] and check["fix"]:
+            print("       ", check["fix"])
+    print()
+    if result.get("ready"):
+        print(color_text(result["summary"], "0;230;118"))
+    else:
+        print(color_text(result["summary"], "255;82;82"))
+    return result
+
+
+def cmd_guide(args):
+    result = print_guide()
+    return 0 if result["ready"] else 1
 
 def cmd_init(args):
     config = init_config(args.owner_label, args.allowed_ip)
@@ -588,21 +907,21 @@ def cmd_status(args):
     if probe["state"] == "running":
         print_running(probe["data"]); return 0
     if probe["state"] == "other":
-        print("Status: STOPPED")
-        print("Port %d dipakai agent lama atau proses lain, bukan CLI ini."
+        print("Status:", color_status("STOPPED"))
+        print("Port %d dipakai program lain."
               % configured_port())
-        print("Pilih Start, nanti ditawari berhentiin agent lama dulu.")
+        print("Pilih Start, nanti ditawari menghentikannya dulu.")
         return 1
     if probe["state"] == "not_answering":
         state = read_json(STATE_FILE)
-        print("Status: TIDAK MENJAWAB")
+        print("Status:", color_status("TIDAK MENJAWAB"))
         if state: print("Alamat terakhir: %s:%s" % (state.get("bind_host"), state.get("port")))
-        print("Lihat Logs, lalu Stop dan Start lagi.")
+        print("Pilih Stop, lalu Start lagi.")
         print("Log:", STARTUP_LOG_FILE)
         return 1
     clean_runtime_files()
-    print("Status: STOPPED")
-    print("Pilih Start untuk menjalankan agent.")
+    print("Status:", color_status("STOPPED"))
+    print("Pilih Start untuk menjalankan Avelo.")
     return 1
 
 def ensure_firewall():
@@ -747,7 +1066,7 @@ def cmd_stop(args):
         print("Tutup proses itu dari Task Manager, lalu coba Stop lagi.")
         return 1
     clean_runtime_files()
-    print("Agent dan watchdog berhenti. Tidak ada proses helper tersisa dari folder ini.")
+    print("Avelo berhenti.")
     return 0
 
 def cmd_logs(args):
@@ -779,15 +1098,76 @@ def create_pairing_code(minutes=5, now=None, scopes=None, role="operator"):
         "scopes": scopes, "role": role})
     return code
 
+def pairing_state(now=None):
+    """Keadaan kode pairing aktif untuk timer menu.
+
+    File pairing dihapus agent saat kode dipakai atau percobaan
+    habis. File hilang berarti kode sudah tidak aktif.
+    """
+    data = read_json(PAIRING_FILE)
+    expires_at = int(data.get("expires_at") or 0)
+    current = int(time.time() if now is None else now)
+    if not expires_at:
+        return {"active": False, "expires_at": None,
+                "remaining_seconds": 0}
+    remaining = max(0, expires_at - current)
+    return {"active": remaining > 0, "expires_at": expires_at,
+            "remaining_seconds": remaining}
+
+BOX_WIDTH = 46
+
+
+def box_chars(encoding=None):
+    """Kotak Unicode rapi, fallback ASCII bila encoding tidak mendukung.
+
+    Blok logo sudah tampil di CMD Windows, jadi kotak Unicode
+    aman. Encoding lama seperti cp1252 memakai ASCII rapi.
+    """
+    enc = str(encoding or getattr(sys.stdout, "encoding", "") or "").lower()
+    if enc and "utf" not in enc:
+        return ("+" + "-" * BOX_WIDTH + "+",
+                "+" + "-" * BOX_WIDTH + "+", "|")
+    return ("\u256d" + "\u2500" * BOX_WIDTH + "\u256e",
+            "\u2570" + "\u2500" * BOX_WIDTH + "\u256f", "\u2502")
+
+
+def _box_line(text, side, styled=None):
+    visible = len(text)
+    pad = max(0, BOX_WIDTH - visible - 2)
+    return side + "  " + (styled if styled is not None else text) \
+        + " " * pad + side
+
+
+def pairing_box(code, role, minutes, address, encoding=None):
+    """Tabel pairing rapi. Kode besar secara visual dan bold."""
+    top, bottom, side = box_chars(encoding)
+    spaced = " ".join(str(code))
+    rows = [
+        (L("Pairing Code", "Kode Pairing"), spaced, True),
+        (L("Access Level", "Level Akses"), role_label(role), False),
+        (L("Valid", "Berlaku"),
+         L("%d minutes, one time", "%d menit, sekali pakai") % minutes, False),
+        (L("Address", "Alamat"), str(address), False),
+    ]
+    lines = [top]
+    for label, value, bold in rows:
+        text = "%-13s %s" % (label, value)
+        styled = "%-13s %s" % (label, bold_text(value)) if bold else None
+        lines.append(_box_line(text, side, styled))
+    lines.append(bottom)
+    return lines
+
+
 def cmd_pair(args):
     minutes = max(1, min(int(getattr(args, "minutes", 5) or 5), 15))
     scopes = [item.strip() for item in str(getattr(args, "scopes", "") or "").split(",") if item.strip()] or None
-    role = str(getattr(args, "role", "") or "operator").strip().lower()
+    role = normalize_role(getattr(args, "role", "") or "operator")
     if role not in ROLES:
-        print("Role tidak dikenal. Pilih owner, operator, viewer, atau auditor.")
+        print("Pilihan tidak dikenal. Pilih Full Access, Control, "
+              "View Only, atau Log Only.")
         return 2
     if not status_data():
-        print("Agent belum jalan. Pilih Start dulu, lalu Pairing lagi.")
+        print("Avelo belum jalan. Pilih Start dulu.")
         return 1
     # Agent yang menulis pairing.json.
     code = None
@@ -806,12 +1186,10 @@ def cmd_pair(args):
         try:
             code = create_pairing_code(minutes=minutes, scopes=scopes, role=role)
         except OSError:
-            print("Pairing gagal. Stop lalu Start agent, coba lagi.")
+            print("Pairing gagal. Stop lalu Start lagi.")
             return 1
-    print("Role:", role)
-    print("Kode pairing:", code)
-    print("Berlaku %d menit, sekali pakai." % minutes)
-    print("Alamat:", agent_url())
+    for line in pairing_box(code, role, minutes, agent_url()):
+        print(line)
     return 0
 
 def cmd_rotate(args):
@@ -843,14 +1221,14 @@ def main(argv=None):
     pair.add_argument("--minutes", type=int, default=5)
     pair.add_argument("--scopes", default="", help="read,file,shell,gui,admin")
     pair.add_argument("--role", default="operator",
-                      help="owner, operator, viewer, auditor")
+                      help="full-access, control, view-only, log-only")
     pair.set_defaults(func=cmd_pair)
     logs = sub.add_parser("logs", help="lihat log terakhir")
     logs.add_argument("--lines", type=int, default=50); logs.add_argument("--audit", action="store_true")
     logs.set_defaults(func=cmd_logs)
     rotate = sub.add_parser("rotate", help="ganti token"); rotate.add_argument("--yes", action="store_true")
     rotate.set_defaults(func=cmd_rotate)
-    settings = sub.add_parser("settings", help="mode izin dan always allow")
+    settings = sub.add_parser("settings", help="Jenis Izin dan izin tersimpan")
     settings.add_argument("--mode", default="", help="strict, balanced, free")
     settings.add_argument("--revoke", default="", help="role:action_type")
     settings.add_argument("--revoke-all", action="store_true")
@@ -864,6 +1242,8 @@ def main(argv=None):
                          help="allow_once, always_allow, always_allow_forever, deny")
     approve.add_argument("--pin", default="")
     approve.set_defaults(func=cmd_approve)
+    guide = sub.add_parser("guide", help="cek kesiapan, Ready to set")
+    guide.set_defaults(func=cmd_guide)
     version = sub.add_parser("version", help="lihat versi"); version.set_defaults(func=lambda args: print(VERSION) or 0)
     args = parser.parse_args(argv)
     return args.func(args)

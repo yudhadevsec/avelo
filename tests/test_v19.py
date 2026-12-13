@@ -195,5 +195,7 @@ def test_mcp_adapter_smoke():
 
 
 def test_ocr_endpoint_honest_not_available():
-    assert "v1.9.1" in agent.OCR_NOT_AVAILABLE
+    # Sejak v1.9.2 OCR memakai Windows.Media.Ocr. Pesan tidak tersedia
+    # tetap jujur dan tidak menebak posisi teks.
+    assert "Windows.Media.Ocr" in agent.OCR_NOT_AVAILABLE
     assert "menebak" in agent.OCR_NOT_AVAILABLE

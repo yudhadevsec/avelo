@@ -77,6 +77,36 @@ TOOLS = [
         },
     },
     {
+        "name": "avelo_find_smart",
+        "description": "Cari elemen atau teks berurutan: CDP, UI tree, OCR. Hasil melaporkan jalur yang dipakai.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "exact": {"type": "boolean"},
+                "occurrence": {"type": "integer", "minimum": 1},
+                "layers": {"type": "array", "items": {"type": "string"}},
+                "window_title": {"type": "string"},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "avelo_click_smart",
+        "description": "Klik elemen atau teks lewat lapisan deteksi berurutan. Kandidat ganda ditolak, tidak ditebak.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "exact": {"type": "boolean"},
+                "occurrence": {"type": "integer", "minimum": 1},
+                "layers": {"type": "array", "items": {"type": "string"}},
+                "window_title": {"type": "string"},
+            },
+            "required": ["text"],
+        },
+    },
+    {
         "name": "avelo_shell",
         "description": "Jalankan perintah PowerShell. Butuh scope shell di token dan session aktif.",
         "inputSchema": {
@@ -139,6 +169,14 @@ def call_tool(client: AgentClient, name: str, arguments: Optional[dict]) -> dict
         )
         return {"content": [{"type": "text",
                              "text": json.dumps(result, ensure_ascii=False)}]}
+    if name in {"avelo_find_smart", "avelo_click_smart"}:
+        kwargs = {k: args[k] for k in
+                  ("exact", "occurrence", "layers", "window_title", "region")
+                  if k in args}
+        method = client.detect_find if name == "avelo_find_smart" else client.detect_click
+        result = method(str(args.get("text") or ""), **kwargs)
+        return {"content": [{"type": "text",
+                             "text": json.dumps(result, ensure_ascii=False)}]}
     if name == "avelo_shell":
         result = client.shell(
             str(args.get("command") or ""),
@@ -157,7 +195,7 @@ def handle_message(client: AgentClient, message: dict) -> Optional[dict]:
         return {"jsonrpc": "2.0", "id": msg_id, "result": {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "avelo", "version": "1.9.1"},
+            "serverInfo": {"name": "avelo", "version": "1.9.2"},
         }}
     if method == "notifications/initialized":
         return None

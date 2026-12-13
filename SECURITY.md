@@ -1,122 +1,176 @@
-# Keamanan
+# Security
 
-Agent ini memberi full control ke laptop.
-Anggap token sama seperti password administrator.
+This agent gives full control of the laptop.
+Treat a token like an administrator password.
 
-## Aturan utama
+## Main Rules
 
-- Hanya pasang di laptop sendiri atau laptop tim yang setuju.
-- Hanya pakai lewat Tailscale.
-- Jangan buka port agent ke internet publik.
-- Jangan commit token, config, pairing, atau log.
-- Jangan kirim token master ke chat atau grup.
+- Install only on your own laptop, or a team laptop with consent.
+- Use it only over Tailscale.
+- Never open the agent port to the public internet.
+- Never commit a token, config, pairing data, or log.
+- Never send the master token to a chat or group.
+- Share only the pairing code and the owner name.
+  Never share a token.
 
-## Token dan pairing
+## Tokens and Pairing
 
-Tiap laptop membuat token master sendiri.
-Token tersimpan lokal dan tidak ditampilkan di menu.
+Each laptop creates its own master token.
+The token is stored locally and is not shown in the menu.
 
-Untuk agent lain, pakai menu `4. Pairing`.
-Kode pairing berlaku 5 menit dan sekali pakai.
-Hasil pairing adalah token client untuk agent itu.
-Di laptop, token client hanya disimpan sebagai hash.
+For another agent, use `4. Pairing` in the menu and choose an
+Access Level: Full Access, Control, View Only, or Log Only.
+The pairing code is valid for 5 minutes and can be used once.
+Pairing returns a client token for that agent.
+On the laptop, the client token is stored only as a hash.
 
-Bila token bocor, pilih `6. Rotate Token`.
-Token lama dan semua pairing lama langsung hangus.
-Setelah rotate, pilih `1. Start` dan pairing ulang.
+If a token leaks, choose Rotate Token in Advanced Mode.
+The old token and all old pairings stop working at once.
+After rotating, choose `1. Start` and pair again.
 
-## Akses jaringan
+## Network Access
 
-Agent bind ke IP Tailscale bila terdeteksi.
-Bila tidak terdeteksi, agent hanya jalan di localhost.
-Bind ke `0.0.0.0` ditolak secara bawaan.
+The agent binds to the Tailscale IP when detected.
+If none is detected, the agent only runs on localhost.
+Binding to `0.0.0.0` is refused by default.
 
-Saat Start sebagai administrator, menu membuat firewall rule.
-Rule hanya menerima TCP port agent dari jaringan Tailscale.
-Config `allowed_ips` bisa dipakai untuk membatasi IP client lagi.
+When Start runs as administrator, the menu creates a firewall rule.
+The rule only accepts TCP on the agent port from the Tailscale network.
+The `allowed_ips` config can limit client IPs further.
 
-Percobaan token gagal dibatasi.
-IP di luar allowlist ditolak.
+Failed token attempts are limited.
+IPs outside the allowlist are refused.
 
-## Admin dan session
+## Admin and Session
 
-`Start.bat` meminta UAC.
-Agent jalan sebagai administrator agar bisa full control.
-Itu juga berarti agent yang terhubung bisa mengubah sistem.
+`Start.bat` asks for UAC approval.
+The agent runs as administrator so it can give full control.
+That also means a connected agent can change the system.
 
-Satu laptop hanya punya satu session kontrol.
-Agent lain mendapat respons `409` saat session sedang dipakai.
-Session lepas setelah selesai atau 10 menit tidak aktif.
+One laptop has one control session.
+Another agent gets a `409` response while the session is in use.
+The session is released when done, or after 10 minutes without activity.
 
-Setiap request harus membawa:
+Every request must carry:
 
 ```text
-X-Agent-Name: NamaAgent
-X-Agent-Task: Tugas yang jelas
+X-Agent-Name: AgentName
+X-Agent-Task: Clear task
 ```
 
-Nama dan tugas dipakai untuk audit.
+The name and task are used for audit.
 
-## Log
+## Logs
 
-Aksi penting ditulis ke `audit.jsonl`.
-Session ditulis ke `sessions.jsonl`.
-Log agent ditulis ke `agent.log` dan `startup.log`.
+Important actions are written to `audit.jsonl`.
+Sessions are written to `sessions.jsonl`.
+Agent logs are written to `agent.log` and `startup.log`.
 
-Log bisa berisi nama file, perintah shell, dan alamat IP.
-Jangan commit atau kirim log tanpa dicek dulu.
+Logs can contain file names, shell commands, and IP addresses.
+Never commit or send a log without checking it first.
+Tokens are never printed and never written to a log.
 
 ## Stop
 
-Cara paling cepat:
+The fastest ways:
 
-- Pilih `3. Stop`, atau
-- Pilih `7. Keluar`, atau
-- Tutup window menu.
+- Choose `3. Stop`, or
+- Choose Exit, always the last menu item, or
+- Close the menu window
 
-Setelah stop, agent tidak bisa diakses lagi.
-Nyalakan lagi hanya saat memang dibutuhkan.
+After stopping, the agent cannot be reached.
+Start it again only when it is needed.
 
-## Live view dan UI automation v1.7.0
+Stop and Exit only stop the agent and watchdog whose command line
+points to this folder. A stale PID that belongs to another process
+is not killed.
 
-- Live view `/live` hanya untuk token valid dan session aktif.
-- Input mouse, keyboard, dan batch lewat live juga butuh session aktif yang sama.
-- Tetap hanya lewat Tailscale. Jangan expose port agent ke internet publik.
-- Pairing tetap cara aman memberi akses: kode 5 menit, sekali pakai,
-  token client hanya disimpan sebagai hash di laptop.
-- Audit batch hanya mencatat jumlah dan tipe aksi. Isi teks dan value tidak ditulis ke audit.
-- Accessibility tree bisa berisi nama window dan label UI. Anggap sama sensitifnya dengan screenshot.
-- Value elemen password tidak dikembalikan oleh API UI.
+## Live View and UI Automation
 
-## Task, policy, dan approval
+- Live view `/live` is only for a valid token and an active session.
+- Mouse, keyboard, and batch input through live view need the same
+  active session.
+- Tailscale only. Never expose the agent port to the public internet.
+- Pairing stays the safe way to grant access: a 5 minute single use
+  code, and the client token stored only as a hash on the laptop.
+- Batch audit only records the count and type of actions.
+  Typed text and values are not written to the audit log.
+- The accessibility tree can contain window names and UI labels.
+  Treat it as sensitive as a screenshot.
+- Password element values are never returned by the UI API.
 
-Helper Windows jalan tersembunyi agar tidak mengganggu pemilik. Menu utama
-tetap terlihat, token tetap tidak dicetak, dan audit log tetap mencatat aksi.
+## Tasks, Policy, and Approval
 
-- Aksi hijau boleh jalan. Aksi kuning perlu approval. Aksi merah diblokir.
-- Approval memakai token approval terpisah. Di disk hanya hash token yang disimpan.
-- PIN approval opsional. PIN tidak disimpan plaintext, hanya hash dengan salt.
-- Nama agent peminta tidak boleh menjadi nama penentu approval.
-- Approval token hanya bisa diambil pemilik dari laptop ini dengan token master.
-- Approval punya batas waktu. Lewat batas, approval kedaluwarsa.
-- Token client punya role `owner`, `operator`, `viewer`, `auditor`
-  dan scope `read`, `file`, `shell`, `gui`, `admin`.
-  Viewer hanya status dan screenshot.
-  Auditor hanya status, log audit, dan laporan tugas.
-  Pairing lama tanpa role tetap operator full scope agar tidak putus.
-- Mode izin `strict`, `balanced` bawaan, dan `free` tersimpan lokal
-  di `permissions.json`. Jangan commit file itu.
-  Strict meminta approval untuk kuning dan merah.
-  Balanced memblokir merah. Free tetap memblokir merah.
-- Approval diputuskan pemilik di menu CMD.
-  Always allow hanya selama agent jalan.
-  Always allow forever tersimpan sampai dicabut di menu Settings.
-- Ubah mode dan cabut izin hanya dari laptop ini atau menu lokal,
-  bukan dari client remote.
-- Emergency stop mematikan satu token client dan session miliknya.
-  Token lain tetap jalan.
-- `tasks.json` dan `device-rules.json` adalah data lokal. Jangan commit.
-  Laporan task bisa berisi target, bukti, dan nama screenshot. Cek sebelum kirim.
-- Task tidak bisa selesai tanpa verifikasi dan bukti. Executor sukses saja tidak cukup.
+Windows helpers run hidden so they do not disturb the owner.
+The main menu stays visible, tokens are never printed,
+and the audit log still records actions.
 
-Stop dan Keluar hanya menghentikan agent/watchdog yang command line-nya menunjuk folder ini. PID basi milik proses lain tidak dibunuh.
+- Green actions may run. Yellow actions need approval.
+  Red actions are blocked.
+- Approval uses a separate approval token.
+  Only the token hash is stored on disk.
+- Optional approval PIN. The PIN is never stored in plain text,
+  only as a salted hash.
+- The requesting agent name may not be the name that decides approval.
+- The approval token can only be taken by the owner from this laptop
+  with the master token.
+- Approval has a time limit. Past the limit, approval expires.
+- Access Level shown to the user: Full Access, Control, View Only,
+  and Log Only. Internal API and log keys stay `owner`, `operator`,
+  `viewer`, and `auditor`, with scopes `read`, `file`, `shell`,
+  `gui`, and `admin`. View Only is status and screenshot only.
+  Log Only is status, audit log, and task reports only.
+  Older pairings without a role keep Control with full scope,
+  so they do not break.
+- Permission Type `strict`, `balanced` as the default, and `free`
+  is stored locally in `permissions.json`. Never commit that file.
+  Strict asks for approval on yellow and red.
+  Balanced blocks red. Free still blocks red.
+- Permission requests are decided by the owner in the
+  Permission Requests menu.
+  Temporary permission lasts only while the agent runs.
+  Permanent permission is stored until revoked in Permission Settings.
+- Changing the Permission Type and revoking permissions only works
+  from this laptop or the local menu, not from a remote client.
+- Emergency stop disables one client token and its session.
+  Other tokens keep working.
+- `tasks.json` and `device-rules.json` are local data. Never commit them.
+  A task report can contain targets, evidence, and screenshot names.
+  Check it before sending.
+- A task cannot complete without verification and evidence.
+  Executor success alone is not enough.
+
+## Detection, OCR, and CDP
+
+- OCR uses local Windows.Media.Ocr on the laptop.
+  The region image is only kept as a local temporary file,
+  then deleted. It is not sent to an outside service.
+- OCR results and the UI tree can contain screen text.
+  Treat them as sensitive as a screenshot.
+- Duplicate text or element candidates are refused.
+  The agent does not guess a click.
+  Choose `occurrence` or narrow the region.
+  A word that only appears inside a longer phrase is not clicked.
+- CDP is only read from localhost, on the browser remote debugging port.
+  Never expose the CDP port to a network or the internet.
+  Anyone who can reach the CDP port can control the browser.
+- Avelo does not enable CDP and does not change browser shortcuts.
+  The owner decides whether to open the browser with remote debugging.
+- A region hash is only an image fingerprint for change detection.
+  The hash does not reveal screen content,
+  but it is still local operational data.
+
+## Local Files
+
+These files hold local state. Never commit or share them:
+
+- Token, config, and pairing files
+- `permissions.json`, `tasks.json`, and `device-rules.json`
+- `language.txt` and the menu mode file
+- `audit.jsonl`, `sessions.jsonl`, `agent.log`, and `startup.log`
+
+## Reporting a Problem
+
+If you find a security problem, tell the laptop owner directly.
+Do not publish a token, a pairing code, or a log to prove it.
+Rotate the token first if one may have leaked.

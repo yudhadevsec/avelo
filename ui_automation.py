@@ -327,12 +327,59 @@ def win32_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = 
     return elements
 
 
+BROWSER_MARKERS = ("chrome", "edge", "firefox", "brave", "opera", "vivaldi")
+PAGE_ROLES = ("button", "link", "checkbox", "radiobutton", "edit", "combobox",
+              "tabitem", "menuitem", "document", "hyperlink")
+
+
+def _has_page_elements(elements: list[dict[str, Any]]) -> bool:
+    return any(any(role in str(el.get("role") or "").lower() for role in PAGE_ROLES)
+               and el.get("depth", 0) >= 3 for el in elements)
+
+
+def ui_status() -> dict[str, Any]:
+    """Cek UI Automation siap tanpa membaca seluruh layar."""
+    if not IS_WINDOWS:
+        return {"available": False, "source": "uia",
+                "reason": "Hanya tersedia di Windows."}
+    script = r"""
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root=[System.Windows.Automation.AutomationElement]::RootElement
+[pscustomobject]@{available=($null -ne $root)} | ConvertTo-Json -Compress
+"""
+    try:
+        data = _powershell_json(script, timeout=20)
+    except Exception as exc:
+        return {"available": False, "source": "uia", "reason": str(exc)[:500]}
+    available = bool(isinstance(data, dict) and data.get("available"))
+    return {"available": available, "source": "uia",
+            "reason": "" if available else "Root element UI Automation kosong."}
+
+
 def get_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = "") -> dict[str, Any]:
     errors = []
+    # Browser mengekspos elemen halaman dalam di tree. Judul browser
+    # atau tree dangkal tanpa elemen halaman dicoba lebih dalam dulu
+    # sebelum jatuh ke Win32 yang hanya melihat HWND.
+    title_lower = (window_title or "").lower()
+    browser_hint = any(marker in title_lower for marker in BROWSER_MARKERS)
+    depth = max(max_depth, 12) if browser_hint else max_depth
+    limit = max(max_elements, 2000) if browser_hint else max_elements
     try:
-        elements = uia_tree(max_depth, max_elements, window_title)
+        elements = uia_tree(depth, limit, window_title)
+        if elements and (browser_hint or _has_page_elements(elements)
+                         or depth >= 12):
+            return {"ok": True, "source": "uia", "elements": elements,
+                    "count": len(elements), "max_depth": depth}
         if elements:
-            return {"ok": True, "source": "uia", "elements": elements, "count": len(elements)}
+            deeper = uia_tree(12, 2000, window_title)
+            if len(deeper) > len(elements):
+                return {"ok": True, "source": "uia", "elements": deeper,
+                        "count": len(deeper), "max_depth": 12}
+            return {"ok": True, "source": "uia", "elements": elements,
+                    "count": len(elements), "max_depth": depth}
         errors.append("UIA mengembalikan tree kosong")
     except Exception as exc:
         errors.append(f"UIA: {exc}")
@@ -340,7 +387,7 @@ def get_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = ""
     return {"ok": True, "source": "win32", "elements": elements, "count": len(elements), "fallback_reason": "; ".join(errors)}
 
 
-def find_elements(query: dict[str, Any], max_depth: int = 8, max_elements: int = 1000) -> dict[str, Any]:
+def find_elements(query: dict[str, Any], max_depth: int = 12, max_elements: int = 2000) -> dict[str, Any]:
     window_title = str(query.get("window_title") or "")
     tree = get_tree(max_depth=max_depth, max_elements=max_elements, window_title=window_title)
     matches = match_elements(tree["elements"], query)

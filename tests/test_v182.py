@@ -70,7 +70,7 @@ def test_cmd_stop_stale_pid_not_killed(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(agentctl, "stop_pid",
                         lambda pid: (_ for _ in ()).throw(AssertionError("killed stale pid")))
     assert agentctl.cmd_stop(SimpleNamespace(timeout=2)) == 0
-    assert "tidak ada proses helper tersisa" in capsys.readouterr().out.lower()
+    assert "avelo berhenti" in capsys.readouterr().out.lower()
     assert not (tmp_path / "agent.pid").exists()
 
 
@@ -87,5 +87,5 @@ def test_cmd_stop_inventory_failure_reports(monkeypatch, tmp_path, capsys):
 
 
 def test_version_182():
-    assert agent.VERSION == "1.9.1"
-    assert agentctl.VERSION == "1.9.1"
+    assert agent.VERSION == "1.9.2"
+    assert agentctl.VERSION == "1.9.2"

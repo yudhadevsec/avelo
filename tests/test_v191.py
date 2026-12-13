@@ -238,7 +238,7 @@ def pair_role(client, master, role, name, scopes=None):
 
 def test_api_rbac_roles_and_settings(tmp_path, monkeypatch):
     agent = load_agent(tmp_path, monkeypatch)
-    assert agent.VERSION == "1.9.1"
+    assert agent.VERSION == "1.9.2"
     monkeypatch.setattr(
         agent, "capture_jpeg_region",
         lambda quality=70, region=None: (b"\xff\xd8fake", {
@@ -379,8 +379,10 @@ def test_menu_settings_and_approval(tmp_path, monkeypatch, capsys):
     menu.do_approvals()
     assert decisions == [("approval-1", "always_allow_forever")]
     out = capsys.readouterr().out
-    for text in ("Restart service", "Connor", "operator", "Allow once",
-                 "Always allow forever", "Deny"):
+    for text in ("restart service", "Connor", "Control",
+                 "Izinkan sekali ini saja",
+                 "Selalu izinkan, juga setelah Avelo dimulai lagi",
+                 "Tolak"):
         assert text in out
 
     # Settings menu: ganti mode lalu kembali.
@@ -389,4 +391,4 @@ def test_menu_settings_and_approval(tmp_path, monkeypatch, capsys):
     menu.do_settings()
     assert menu.agentctl.settings_data()["mode"] == "strict"
     out = capsys.readouterr().out
-    assert "Mode izin:" in out and "Token client:" in out
+    assert "Jenis Izin:" in out and "Terhubung:" in out
