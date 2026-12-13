@@ -1,4 +1,4 @@
-"""Menu CLI Agent Remote Controller by yudhadevsec."""
+"""Menu CLI Avelo."""
 from __future__ import annotations
 
 import os
@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import agentctl
 
-TITLE = "Agent Remote Controller by yudhadevsec"
+TITLE = "Avelo"
 
 
 def clear():

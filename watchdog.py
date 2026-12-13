@@ -1,4 +1,4 @@
-"""Watchdog Agent Remote Controller by yudhadevsec."""
+"""Watchdog Avelo."""
 from __future__ import annotations
 import os, signal, subprocess, sys, time
 from collections import deque

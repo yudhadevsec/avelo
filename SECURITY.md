@@ -88,7 +88,7 @@ Nyalakan lagi hanya saat memang dibutuhkan.
 - Accessibility tree bisa berisi nama window dan label UI. Anggap sama sensitifnya dengan screenshot.
 - Value elemen password tidak dikembalikan oleh API UI.
 
-## Task, policy, dan approval v1.8.2
+## Task, policy, dan approval
 
 Helper Windows jalan tersembunyi agar tidak mengganggu pemilik. Menu utama
 tetap terlihat, token tetap tidak dicetak, dan audit log tetap mencatat aksi.

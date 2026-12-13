@@ -1,4 +1,4 @@
-# Agent Remote Controller by yudhadevsec - buka menu CLI sebagai administrator.
+# Avelo - buka menu CLI sebagai administrator.
 $ErrorActionPreference = "Continue"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Python = Join-Path $Root "runtime\python.exe"

@@ -1,32 +1,58 @@
 # Changelog
 
-## Versi
+## 1.9.0
 
-| Versi | Branch | Tag / Release | Paket ZIP | SHA256 |
-|---|---|---|---|---|
-| 1.8.2 | `release/v1.8.2` | `v1.8.2` | `AgentRemoteController-CLI-v1.8.2.zip` | `294f2f1dc1de8b0b40f27cabfc0d5f8363aef8ccb03d820d4fe9953c65a4737a` |
-| 1.8.1 | `release/v1.8.1` | `v1.8.1` | `AgentRemoteController-CLI-v1.8.1.zip` | `5878bc8f0cad1f0dbc28f6ef3d3016bcd2048617f69671c456dc7aa1aa304b6a` |
-| 1.8.0 | `release/v1.8.0` | `v1.8.0` | `AgentRemoteController-CLI-v1.8.zip` | `999c276a1ed18c95ad22c7986e927465db2450dc5471bc1f5d589e2c744405f7` |
-| 1.7.0 | `release/v1.7.0` | `v1.7.0` | `AgentRemoteController-CLI-v1.7.zip` | `84546cb085a57ac57c49693051a33112bef5f67e2f408b58e42d006c7295760c` |
-| 1.6.0 | `release/v1.6.0` | `v1.6.0` | `AgentRemoteController-CLI-v1.6.zip` | `a6675b17057fe3e4c01a89cfc77cd259f2106737f7212bc3974c8a7ff1c447cd` |
+Produk berganti nama menjadi Avelo.
+Nama sebelumnya: Agent Remote Controller.
+Repo: `avelo`.
+
+Baru:
+
+- Aksi `drag_path` di batch: drag bertahap lewat titik singgah,
+  dengan durasi dan jeda tahan. Tombol mouse selalu dilepas.
+- Screenshot wilayah: `GET /screenshot?x=0&y=300&width=1280&height=500`.
+  Header respons membawa wilayah dan ukuran layar penuh.
+- Metrik per aksi di hasil batch dan laporan tugas:
+  jumlah, waktu, retry, dan gagal per jenis aksi.
+- Item tugas bisa dilanjutkan: status per item, bukti wajib untuk
+  item `done`, titik lanjut di ringkasan item.
+- Retry per aksi dibatasi maksimal 2 kali.
+- MCP adapter `avelo_mcp.py`: status, claim, release, screenshot,
+  batch, dan shell lewat MCP stdio.
+- Client helper dapat `screenshot_region`, `shell`, dan helper item tugas.
+- Token client dibaca dari `AVELO_TOKEN`.
+  `AGENT_REMOTE_TOKEN` tetap diterima.
+
+Belum ada:
+
+- Klik teks OCR. Tidak ada mesin OCR offline tanpa installer
+  terpisah di bundle ini. Endpoint `/ui/find-text` dan
+  `/ui/click-text` menjawab 501. Turun ke v1.9.1.
+
+Keamanan sama seperti 1.8.2: pairing, scoped token, policy,
+approval, verifier, watchdog cleanup, shell tersembunyi.
 
 ## 1.8.2
 
-- Menu Stop/Keluar mematikan agent dan watchdog sampai bersih, folder tidak terkunci proses tersisa.
+- Stop dan Keluar membersihkan watchdog dan agent milik folder ini.
+  Folder bisa dihapus setelah keluar.
 
 ## 1.8.1
 
-- Shell dan proses pendukung berjalan tersembunyi di Windows, tidak spam PowerShell.
-- Endpoint catat keberhasilan task menerima alias field.
+- Helper Windows jalan tersembunyi, tanpa jendela console berulang.
+- Endpoint success menerima alias `message` dan `detail`.
 
 ## 1.8.0
 
-- Task queue, heartbeat, policy hijau/kuning/merah, approval, checkpoint hook, watchdog, verifier, laporan otomatis, scope token, emergency stop, aturan perangkat.
+- Task queue, policy hijau kuning merah, approval, checkpoint,
+  watchdog, verifier, laporan otomatis, scoped token, device rules.
 
 ## 1.7.0
 
-- Live view, batch action, UI wait, dan accessibility tree.
+- Live view WebSocket, batch action, accessibility tree,
+  tunggu UI, client helper Python.
 
 ## 1.6.0
 
-- CLI sederhana: unzip, Start.bat, menu Start/Status/Stop/Pairing/Logs/Rotate Token/Keluar. Kontrol penuh lewat Tailscale dengan pairing.
+- Versi CLI pertama. Menu Start, Status, Stop, Pairing, Logs,
+  Rotate Token, Keluar. Runtime Python dibundel di zip.

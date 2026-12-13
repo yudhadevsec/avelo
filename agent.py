@@ -1,5 +1,5 @@
 """
-Agent Remote Controller by yudhadevsec.
+Avelo.
 
 Agent untuk laptop Windows milik tim sendiri. Dipakai lewat Tailscale.
 Semua endpoint butuh token. Aksi yang mengubah laptop butuh session claim.
@@ -39,7 +39,7 @@ from pydantic import BaseModel, Field
 import task_engine
 import ui_automation
 
-VERSION = "1.8.2"
+VERSION = "1.9.0"
 BASE_DIR = Path(__file__).resolve().parent
 IS_WINDOWS = platform.system() == "Windows"
 STARTED_AT = time.time()
@@ -159,7 +159,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
     handlers=[logging.FileHandler(LOG_FILE, encoding="utf-8")],
 )
-log = logging.getLogger("agent-remote-controller")
+log = logging.getLogger("avelo")
 
 
 def _default_roots() -> list[Path]:
@@ -661,6 +661,210 @@ def screen_size() -> dict:
         return {"width": 0, "height": 0}
 
 
+def validate_region(x, y, width, height, screen: dict) -> dict:
+    """Validasi wilayah screenshot dan potong ke batas layar.
+
+    Semua parameter wajib ada bila salah satu diisi. Wilayah yang
+    setelah dipotong menjadi kosong ditolak dengan ValueError.
+    """
+    values = {"x": x, "y": y, "width": width, "height": height}
+    if any(value is None for value in values.values()):
+        raise ValueError("region butuh x, y, width, dan height lengkap")
+    try:
+        x, y, width, height = (int(x), int(y), int(width), int(height))
+    except (TypeError, ValueError):
+        raise ValueError("region harus angka bulat")
+    if width <= 0 or height <= 0:
+        raise ValueError("region width dan height harus lebih dari 0")
+    screen_w = int(screen.get("width") or 0)
+    screen_h = int(screen.get("height") or 0)
+    if screen_w <= 0 or screen_h <= 0:
+        raise ValueError("ukuran layar tidak diketahui")
+    left = max(0, x)
+    top = max(0, y)
+    right = min(screen_w, x + width)
+    bottom = min(screen_h, y + height)
+    if right <= left or bottom <= top:
+        raise ValueError("region di luar layar")
+    return {"x": left, "y": top, "width": right - left, "height": bottom - top,
+            "screen_width": screen_w, "screen_height": screen_h}
+
+
+def capture_jpeg_region(quality: int = 70, region: Optional[dict] = None) -> tuple[bytes, dict]:
+    """Ambil screenshot layar penuh atau satu wilayah.
+
+    Mengembalikan (jpeg, meta). Meta berisi wilayah nyata yang diambil
+    dan ukuran layar penuh, untuk mengubah koordinat gambar wilayah
+    balik ke koordinat layar.
+    """
+    mss_mod = _lazy_mss()
+    from PIL import Image
+
+    with mss_mod.mss() as sct:
+        monitor = sct.monitors[1]
+        screen = {"width": int(monitor["width"]), "height": int(monitor["height"])}
+        if region is None:
+            meta = {"x": 0, "y": 0, "width": screen["width"], "height": screen["height"],
+                    "screen_width": screen["width"], "screen_height": screen["height"]}
+            shot = sct.grab(monitor)
+        else:
+            meta = validate_region(region.get("x"), region.get("y"),
+                                   region.get("width"), region.get("height"), screen)
+            shot = sct.grab({"left": int(monitor["left"]) + meta["x"],
+                             "top": int(monitor["top"]) + meta["y"],
+                             "width": meta["width"], "height": meta["height"]})
+        image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=max(10, min(95, quality)))
+        return buffer.getvalue(), meta
+
+
+# Batas wajar drag_path. Di luar ini request ditolak sebelum mouse bergerak.
+DRAG_PATH_MAX_POINTS = 12
+DRAG_PATH_MAX_DURATION_MS = 30000
+DRAG_PATH_MAX_HOLD_MS = 5000
+DRAG_PATH_MAX_STEPS = 400
+
+
+def validate_drag_path(action: dict, screen: Optional[dict] = None) -> dict:
+    """Validasi dan normalisasi aksi drag_path.
+
+    Titik wajib 2 sampai 12, koordinat di dalam layar bila ukuran
+    layar diketahui. Durasi, jeda tahan, dan langkah dibatasi.
+    """
+    points = action.get("points")
+    if not isinstance(points, list) or not (2 <= len(points) <= DRAG_PATH_MAX_POINTS):
+        raise ValueError("drag_path.points harus list 2 sampai %d titik" % DRAG_PATH_MAX_POINTS)
+    normalized_points = []
+    for index, point in enumerate(points):
+        if isinstance(point, dict):
+            raw_x, raw_y = point.get("x"), point.get("y")
+        elif isinstance(point, (list, tuple)) and len(point) == 2:
+            raw_x, raw_y = point
+        else:
+            raise ValueError("drag_path.points[%d] harus [x, y]" % index)
+        try:
+            px, py = int(raw_x), int(raw_y)
+        except (TypeError, ValueError):
+            raise ValueError("drag_path.points[%d] harus angka bulat" % index)
+        if px < 0 or py < 0:
+            raise ValueError("drag_path.points[%d] tidak boleh negatif" % index)
+        if screen and int(screen.get("width") or 0) > 0:
+            if px >= int(screen["width"]) or py >= int(screen["height"]):
+                raise ValueError("drag_path.points[%d] di luar layar" % index)
+        normalized_points.append([px, py])
+
+    def bounded(name, default, low, high):
+        try:
+            value = int(action.get(name, default))
+        except (TypeError, ValueError):
+            raise ValueError("drag_path.%s harus angka bulat" % name)
+        if value < low or value > high:
+            raise ValueError("drag_path.%s harus %d sampai %d" % (name, low, high))
+        return value
+
+    return {
+        "type": "drag_path",
+        "points": normalized_points,
+        "duration_ms": bounded("duration_ms", 900, 0, DRAG_PATH_MAX_DURATION_MS),
+        "hold_start_ms": bounded("hold_start_ms", 150, 0, DRAG_PATH_MAX_HOLD_MS),
+        "hold_end_ms": bounded("hold_end_ms", 250, 0, DRAG_PATH_MAX_HOLD_MS),
+        "steps": bounded("steps", 40, 1, DRAG_PATH_MAX_STEPS),
+        "retries": bounded("retries", 0, 0, 2),
+    }
+
+
+def do_drag_path(action: dict, user32=None, sleep=time.sleep) -> dict:
+    """Jalankan drag bertahap melewati semua titik singgah.
+
+    Gerakan dibagi rata per ruas. Tombol mouse selalu dilepas,
+    termasuk bila ada error di tengah jalan.
+    """
+    spec = validate_drag_path(action, screen_size() if user32 is None else None)
+    if user32 is None:
+        user32 = _lazy_win32()
+    points = spec["points"]
+    steps = spec["steps"]
+    segments = len(points) - 1
+    steps_per_segment = max(1, steps // segments)
+    total_steps = steps_per_segment * segments
+    delay = (spec["duration_ms"] / 1000.0 / total_steps) if total_steps else 0
+    started = time.time()
+    pressed = False
+    try:
+        user32.SetCursorPos(points[0][0], points[0][1])
+        user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        pressed = True
+        if spec["hold_start_ms"]:
+            sleep(spec["hold_start_ms"] / 1000.0)
+        for seg in range(segments):
+            x1, y1 = points[seg]
+            x2, y2 = points[seg + 1]
+            for index in range(1, steps_per_segment + 1):
+                next_x = int(x1 + (x2 - x1) * index / steps_per_segment)
+                next_y = int(y1 + (y2 - y1) * index / steps_per_segment)
+                user32.SetCursorPos(next_x, next_y)
+                if delay:
+                    sleep(delay)
+        if spec["hold_end_ms"]:
+            sleep(spec["hold_end_ms"] / 1000.0)
+    finally:
+        if pressed:
+            user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    return {"ok": True, "from": points[0], "to": points[-1],
+            "points": len(points),
+            "duration_ms": round((time.time() - started) * 1000, 1)}
+
+
+def summarize_metrics(results: list[dict]) -> dict:
+    """Ringkas metrik per jenis aksi dari hasil batch.
+
+    Hanya hitungan dan waktu. Tidak ada isi teks, isi layar,
+    atau token di metrik.
+    """
+    by_type: dict = {}
+    total_ms = 0.0
+    for item in results:
+        kind = str(item.get("type") or "unknown")
+        elapsed = float(item.get("elapsed_ms") or 0)
+        total_ms += elapsed
+        bucket = by_type.setdefault(kind, {"count": 0, "ms": 0.0, "retries": 0, "failed": 0})
+        bucket["count"] += 1
+        bucket["ms"] = round(bucket["ms"] + elapsed, 1)
+        bucket["retries"] += int(item.get("retries") or 0)
+        if not item.get("ok"):
+            bucket["failed"] += 1
+    return {"total_ms": round(total_ms, 1), "by_type": by_type}
+
+
+# Metrik baca global sejak agent start, untuk screenshot dan live view.
+_read_metrics = {"screenshot": {"count": 0, "ms": 0.0, "retries": 0, "failed": 0}}
+_read_metrics_lock = threading.Lock()
+
+
+def record_read_metric(kind: str, elapsed_ms: float, ok: bool = True) -> None:
+    with _read_metrics_lock:
+        bucket = _read_metrics.setdefault(
+            kind, {"count": 0, "ms": 0.0, "retries": 0, "failed": 0})
+        bucket["count"] += 1
+        bucket["ms"] = round(bucket["ms"] + float(elapsed_ms), 1)
+        if not ok:
+            bucket["failed"] += 1
+
+
+def read_metrics() -> dict:
+    with _read_metrics_lock:
+        return {kind: dict(bucket) for kind, bucket in _read_metrics.items()}
+
+
+OCR_NOT_AVAILABLE = (
+    "OCR lokal belum tersedia di bundle Avelo v1.9. "
+    "Tidak ada mesin OCR offline tanpa installer terpisah di paket ini. "
+    "Fitur klik teks turun ke v1.9.1. Endpoint ini tidak menebak posisi teks. Gunakan screenshot wilayah dan "
+    "klik koordinat, atau klik elemen UI Automation."
+)
+
+
 class MouseRequest(BaseModel):
     x: Optional[int] = None
     y: Optional[int] = None
@@ -742,6 +946,14 @@ class UiWaitRequest(BaseModel):
 class BatchRequest(BaseModel):
     actions: list[dict] = Field(min_length=1, max_length=100)
     stop_on_error: bool = True
+    task_id: str = Field(default="", max_length=100)
+
+
+class FindTextRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    region: Optional[dict] = None
+    exact: bool = False
+    occurrence: Optional[int] = Field(default=None, ge=1, le=100)
 
 
 BLOCKED_SHELL = (
@@ -941,7 +1153,7 @@ def inventory() -> dict:
 
 TASK_STORE = task_engine.TaskStore(TASKS_FILE, DEVICE_RULES_FILE)
 
-app = FastAPI(title="Agent Remote Controller by yudhadevsec", version=VERSION, docs_url=None, redoc_url=None)
+app = FastAPI(title="Avelo", version=VERSION, docs_url=None, redoc_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -1076,7 +1288,7 @@ def status(auth: bool = Depends(require_auth)):
         admin_warning = "Agent tidak jalan sebagai administrator. Jalankan ulang lewat Start.bat agar UAC muncul."
         warning = "%s %s" % (warning, admin_warning) if warning else admin_warning
     return {
-        "agent": "agent-remote-controller",
+        "agent": "avelo",
         "version": VERSION,
         "pid": os.getpid(),
         "os": "%s %s (%s)" % (platform.system(), platform.release(), platform.version()),
@@ -1137,13 +1349,32 @@ def update_check(auth: bool = Depends(require_auth)):
 
 
 @app.get("/screenshot")
-def screenshot(quality: int = 70, auth: dict = Depends(require_scope("read"))):
+def screenshot(quality: int = 70, x: Optional[int] = None, y: Optional[int] = None,
+               width: Optional[int] = None, height: Optional[int] = None,
+               auth: dict = Depends(require_scope("read"))):
+    region = None
+    if any(value is not None for value in (x, y, width, height)):
+        region = {"x": x, "y": y, "width": width, "height": height}
+    started = time.time()
     try:
-        data = capture_jpeg(quality)
+        data, meta = capture_jpeg_region(quality, region)
+    except ValueError as exc:
+        record_read_metric("screenshot", (time.time() - started) * 1000, ok=False)
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
+        record_read_metric("screenshot", (time.time() - started) * 1000, ok=False)
         log.warning("Screenshot gagal: %s", exc)
         raise HTTPException(status_code=501, detail=str(exc))
-    return Response(content=data, media_type="image/jpeg")
+    record_read_metric("screenshot", (time.time() - started) * 1000, ok=True)
+    headers = {
+        "X-Screenshot-X": str(meta["x"]),
+        "X-Screenshot-Y": str(meta["y"]),
+        "X-Screenshot-Width": str(meta["width"]),
+        "X-Screenshot-Height": str(meta["height"]),
+        "X-Screen-Width": str(meta["screen_width"]),
+        "X-Screen-Height": str(meta["screen_height"]),
+    }
+    return Response(content=data, media_type="image/jpeg", headers=headers)
 
 
 @app.post("/session/claim")
@@ -1348,7 +1579,7 @@ def keyboard(req: KeyboardRequest, session: dict = Depends(require_session_scope
 
 BATCH_ACTION_TYPES = {
     "mouse", "keyboard", "text", "keys", "wait_ms", "wait_ui",
-    "click_element", "set_value", "invoke_element",
+    "click_element", "set_value", "invoke_element", "drag_path",
 }
 
 
@@ -1375,6 +1606,19 @@ def validate_batch_actions(actions: list[dict]) -> list[dict]:
             raise ValueError(f"actions[{index}].value harus string")
         if kind == "keys" and not isinstance(item.get("keys"), list):
             raise ValueError(f"actions[{index}].keys harus list")
+        if kind == "drag_path":
+            try:
+                item = validate_drag_path(item)
+            except ValueError as exc:
+                raise ValueError(f"actions[{index}]: {exc}")
+        retries = item.get("retries", 0)
+        try:
+            retries = int(retries)
+        except (TypeError, ValueError):
+            raise ValueError(f"actions[{index}].retries harus angka bulat")
+        if retries < 0 or retries > 2:
+            raise ValueError(f"actions[{index}].retries harus 0 sampai 2")
+        item["retries"] = retries
         normalized.append(item)
     return normalized
 
@@ -1399,62 +1643,83 @@ def _click_element(query: dict) -> dict:
     return {"ok": True, "source": found["source"], "element": element, "mouse": result}
 
 
+def _execute_one_action(action: dict) -> dict:
+    kind = action["type"]
+    if kind == "mouse":
+        return do_mouse(MouseRequest(**{k: action.get(k) for k in
+            ("x", "y", "click", "scroll", "drag_x", "drag_y") if k in action}))
+    if kind == "drag_path":
+        return do_drag_path(action)
+    if kind == "keyboard":
+        return do_keyboard(KeyboardRequest(text=action.get("text"), keys=action.get("keys")))
+    if kind == "text":
+        return do_keyboard(KeyboardRequest(text=str(action.get("value", action.get("text", "")))))
+    if kind == "keys":
+        return do_keyboard(KeyboardRequest(keys=list(action.get("keys") or [])))
+    if kind == "wait_ms":
+        time.sleep(action["ms"] / 1000.0)
+        return {"ok": True, "waited_ms": action["ms"]}
+    if kind == "wait_ui":
+        condition = dict(action.get("condition") or {})
+        for key in ("window_title_contains", "element_name_contains",
+                    "element_automation_id", "screen_stable_ms"):
+            if key in action and key not in condition:
+                condition[key] = action[key]
+        result = ui_automation.wait_for_ui(
+            condition,
+            timeout_ms=int(action.get("timeout_ms", 10000)),
+            poll_ms=int(action.get("poll_ms", 250)),
+            frame_hash_provider=lambda: frame_hash(capture_jpeg(quality=45)),
+        )
+        if not result.get("ok"):
+            raise HTTPException(status_code=408, detail="wait_ui timeout")
+        return result
+    if kind == "click_element":
+        return _click_element(_ui_query_from_action(action))
+    if kind == "set_value":
+        return ui_automation.set_element_value(
+            _ui_query_from_action(action),
+            str(action.get("value", action.get("text", ""))),
+        )
+    if kind == "invoke_element":
+        return ui_automation.invoke_element(_ui_query_from_action(action))
+    raise ValueError(kind)  # pragma: no cover - validated above
+
+
 def execute_batch(actions: list[dict], stop_on_error: bool = True) -> dict:
     normalized = validate_batch_actions(actions)
     results = []
+    batch_started = time.time()
     for index, action in enumerate(normalized):
         kind = action["type"]
+        max_retries = int(action.get("retries") or 0)
         started = time.time()
-        try:
-            if kind == "mouse":
-                result = do_mouse(MouseRequest(**{k: action.get(k) for k in
-                    ("x", "y", "click", "scroll", "drag_x", "drag_y") if k in action}))
-            elif kind == "keyboard":
-                result = do_keyboard(KeyboardRequest(text=action.get("text"), keys=action.get("keys")))
-            elif kind == "text":
-                result = do_keyboard(KeyboardRequest(text=str(action.get("value", action.get("text", "")))))
-            elif kind == "keys":
-                result = do_keyboard(KeyboardRequest(keys=list(action.get("keys") or [])))
-            elif kind == "wait_ms":
-                time.sleep(action["ms"] / 1000.0)
-                result = {"ok": True, "waited_ms": action["ms"]}
-            elif kind == "wait_ui":
-                condition = dict(action.get("condition") or {})
-                for key in ("window_title_contains", "element_name_contains",
-                            "element_automation_id", "screen_stable_ms"):
-                    if key in action and key not in condition:
-                        condition[key] = action[key]
-                result = ui_automation.wait_for_ui(
-                    condition,
-                    timeout_ms=int(action.get("timeout_ms", 10000)),
-                    poll_ms=int(action.get("poll_ms", 250)),
-                    frame_hash_provider=lambda: frame_hash(capture_jpeg(quality=45)),
-                )
-                if not result.get("ok"):
-                    raise HTTPException(status_code=408, detail="wait_ui timeout")
-            elif kind == "click_element":
-                result = _click_element(_ui_query_from_action(action))
-            elif kind == "set_value":
-                result = ui_automation.set_element_value(
-                    _ui_query_from_action(action),
-                    str(action.get("value", action.get("text", ""))),
-                )
-            elif kind == "invoke_element":
-                result = ui_automation.invoke_element(_ui_query_from_action(action))
-            else:  # pragma: no cover - validated above
-                raise ValueError(kind)
-            results.append({"index": index, "type": kind, "ok": True,
-                            "elapsed_ms": round((time.time() - started) * 1000, 1),
-                            "result": result})
-        except Exception as exc:
-            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            results.append({"index": index, "type": kind, "ok": False,
-                            "elapsed_ms": round((time.time() - started) * 1000, 1),
-                            "error": str(detail)[:500]})
-            if stop_on_error:
+        retries_used = 0
+        while True:
+            try:
+                result = _execute_one_action(action)
+                results.append({"index": index, "type": kind, "ok": True,
+                                "elapsed_ms": round((time.time() - started) * 1000, 1),
+                                "retries": retries_used,
+                                "result": result})
                 break
+            except Exception as exc:
+                if retries_used < max_retries:
+                    retries_used += 1
+                    continue
+                detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+                results.append({"index": index, "type": kind, "ok": False,
+                                "elapsed_ms": round((time.time() - started) * 1000, 1),
+                                "retries": retries_used,
+                                "error": str(detail)[:500]})
+                break
+        if stop_on_error and not results[-1]["ok"]:
+            break
     ok = all(item["ok"] for item in results) and len(results) == len(normalized)
-    return {"ok": ok, "results": results, "completed": len(results), "total": len(normalized)}
+    metrics = summarize_metrics(results)
+    metrics["wall_ms"] = round((time.time() - batch_started) * 1000, 1)
+    return {"ok": ok, "results": results, "completed": len(results),
+            "total": len(normalized), "metrics": metrics}
 
 
 @app.post("/actions/batch")
@@ -1464,8 +1729,20 @@ def actions_batch(req: BatchRequest, session: dict = Depends(require_session_sco
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     types = ",".join(str(item.get("type")) for item in req.actions)
+    drag_points = sum(len(item.get("points") or []) for item in req.actions
+                      if isinstance(item, dict) and item.get("type") == "drag_path")
     audit("actions.batch", session["agent"], session["task"], session["source"],
-          f"count={len(req.actions)} types={types}", result="ok" if result["ok"] else "error")
+          f"count={len(req.actions)} types={types} drag_points={drag_points} "
+          f"total_ms={result['metrics']['total_ms']}",
+          result="ok" if result["ok"] else "error")
+    if req.task_id:
+        try:
+            TASK_STORE.record_metrics(req.task_id, result["metrics"])
+        except Exception as exc:
+            result["metrics_recorded"] = False
+            result["metrics_error"] = str(exc)[:300]
+        else:
+            result["metrics_recorded"] = True
     return result
 
 
@@ -1538,6 +1815,17 @@ def ui_wait(req: UiWaitRequest, session: dict = Depends(require_session_scope("g
         )
     except Exception as exc:
         raise HTTPException(status_code=501, detail=str(exc))
+
+
+@app.post("/ui/find-text")
+def ui_find_text(req: FindTextRequest, session: dict = Depends(require_session_scope("gui"))):
+    # OCR lokal belum ada di bundle v1.9. Jawab jujur, jangan menebak.
+    raise HTTPException(status_code=501, detail=OCR_NOT_AVAILABLE)
+
+
+@app.post("/ui/click-text")
+def ui_click_text(req: FindTextRequest, session: dict = Depends(require_session_scope("gui"))):
+    raise HTTPException(status_code=501, detail=OCR_NOT_AVAILABLE)
 
 
 @app.post("/shell")
@@ -1763,6 +2051,20 @@ class TaskCreateRequest(BaseModel):
     checkpoint_hook: str = Field(default="", max_length=2000)
     recovery_hook: str = Field(default="", max_length=2000)
     screenshot_before: str = Field(default="", max_length=1000)
+    items: list[dict] = Field(default_factory=list, max_length=500)
+
+
+class TaskItemsRequest(BaseModel):
+    items: list[dict] = Field(max_length=500)
+
+
+class TaskItemUpdateRequest(BaseModel):
+    status: str = Field(max_length=20)
+    evidence: str = Field(default="", max_length=4000)
+
+
+class TaskMetricsRequest(BaseModel):
+    metrics: dict
 
 
 class TaskHeartbeatRequest(BaseModel):
@@ -1851,7 +2153,8 @@ def tasks_create(req: TaskCreateRequest, request: Request,
         task = TASK_STORE.create_task(
             req.goal, req.target, req.timeout_seconds, req.completion_condition,
             req.agent or x_agent_name or auth.get("name") or "unknown",
-            req.checkpoint_hook, req.recovery_hook, req.screenshot_before)
+            req.checkpoint_hook, req.recovery_hook, req.screenshot_before,
+            items=req.items)
     except Exception as exc:
         _task_error(exc)
     audit("task.create", task["agent"], task["goal"], _client_ip(request), task["id"])
@@ -1862,6 +2165,34 @@ def tasks_create(req: TaskCreateRequest, request: Request,
 def tasks_get(task_id: str, auth: dict = Depends(require_scope("read"))):
     try:
         return {"ok": True, "task": TASK_STORE.get_task(task_id)}
+    except Exception as exc:
+        _task_error(exc)
+
+
+@app.post("/tasks/{task_id}/items")
+def tasks_set_items(task_id: str, req: TaskItemsRequest,
+                    auth: dict = Depends(require_scope("read"))):
+    try:
+        return {"ok": True, "task": TASK_STORE.set_items(task_id, req.items)}
+    except Exception as exc:
+        _task_error(exc)
+
+
+@app.post("/tasks/{task_id}/items/{item_id}")
+def tasks_update_item(task_id: str, item_id: str, req: TaskItemUpdateRequest,
+                      auth: dict = Depends(require_scope("read"))):
+    try:
+        return {"ok": True, "task": TASK_STORE.update_item(
+            task_id, item_id, req.status, req.evidence)}
+    except Exception as exc:
+        _task_error(exc)
+
+
+@app.post("/tasks/{task_id}/metrics")
+def tasks_record_metrics(task_id: str, req: TaskMetricsRequest,
+                         auth: dict = Depends(require_scope("read"))):
+    try:
+        return {"ok": True, "task": TASK_STORE.record_metrics(task_id, req.metrics)}
     except Exception as exc:
         _task_error(exc)
 
@@ -2244,7 +2575,7 @@ def main() -> None:
         log.warning("Bind 0.0.0.0 ditolak. Agent hanya jalan di localhost.")
     if not is_admin():
         log.warning("Agent tidak jalan sebagai administrator. Jalankan lewat Start.bat agar UAC muncul.")
-    log.info("Agent Remote Controller by yudhadevsec %s jalan di %s:%s (%s)", VERSION, HOST, PORT, BIND_MODE)
+    log.info("Avelo %s jalan di %s:%s (%s)", VERSION, HOST, PORT, BIND_MODE)
     config = uvicorn.Config(app, host=HOST, port=PORT, log_level="info")
     _server = uvicorn.Server(config)
     try:

@@ -1,4 +1,4 @@
-"""Windows UI Automation helpers for Agent Remote Controller.
+"""Windows UI Automation helpers for Avelo.
 
 Primary path: Windows UI Automation client assemblies through PowerShell.
 Fallback path: Win32 window/control enumeration through ctypes.

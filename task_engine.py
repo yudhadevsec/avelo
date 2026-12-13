@@ -1,4 +1,4 @@
-"""Task queue, policy, approval, watchdog, verifier, dan laporan v1.8.2.
+"""Task queue, policy, approval, watchdog, verifier, dan laporan Avelo.
 
 Modul ini tidak menjalankan aksi laptop sendiri. Executor tetap memakai API
 v1.7. Modul ini mencatat tugas, pagar policy, approval, checkpoint,
@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 STATUSES = {"queued", "running", "waiting_approval", "done", "failed", "stopped"}
+ITEM_STATUSES = {"pending", "running", "done", "failed", "skipped"}
+MAX_TASK_ITEMS = 500
 SCOPES = {"read", "file", "shell", "gui", "admin"}
 STALE_HEARTBEAT_SECONDS = 60
 
@@ -137,6 +139,78 @@ def load_device_rules(path: Path) -> list[str]:
             if line.strip() and not line.strip().startswith("#")]
 
 
+def normalize_items(items) -> list[dict]:
+    """Validasi daftar item tugas. Item done wajib punya bukti."""
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ValueError("items harus list")
+    if len(items) > MAX_TASK_ITEMS:
+        raise ValueError("items maksimal %d" % MAX_TASK_ITEMS)
+    seen = set()
+    result = []
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError("items[%d] harus object" % index)
+        item_id = str(item.get("id") or ("item-%d" % (index + 1))).strip()[:100]
+        if not item_id:
+            raise ValueError("items[%d].id kosong" % index)
+        if item_id in seen:
+            raise ValueError("items id duplikat: %s" % item_id)
+        seen.add(item_id)
+        status = str(item.get("status") or "pending").strip().lower()
+        if status not in ITEM_STATUSES:
+            raise ValueError("items[%d].status tidak dikenal: %s" % (index, status))
+        evidence = redact(str(item.get("evidence") or ""))
+        if status == "done" and not evidence.strip():
+            raise ValueError("items[%d] done wajib punya evidence" % index)
+        result.append({
+            "id": item_id,
+            "label": redact(str(item.get("label") or item_id))[:500],
+            "status": status,
+            "evidence": evidence,
+            "finished_at": item.get("finished_at") if status in {"done", "failed", "skipped"} else None,
+            "retries": max(0, min(2, int(item.get("retries") or 0))),
+        })
+    return result
+
+
+def items_summary(items) -> dict:
+    """Ringkasan item dan titik lanjut. Item done tidak diulang."""
+    items = items or []
+    counts = {status: 0 for status in sorted(ITEM_STATUSES)}
+    for item in items:
+        counts[item.get("status", "pending")] = counts.get(item.get("status", "pending"), 0) + 1
+    next_item = None
+    for item in items:
+        if item.get("status") in {"pending", "running", "failed"}:
+            next_item = {"id": item.get("id"), "label": item.get("label"),
+                         "status": item.get("status")}
+            break
+    remaining = counts.get("pending", 0) + counts.get("running", 0) + counts.get("failed", 0)
+    return {"total": len(items), "counts": counts, "remaining": remaining,
+            "next_item": next_item}
+
+
+def merge_metrics(existing, incoming) -> dict:
+    """Gabung metrik per jenis aksi. Hanya hitungan dan waktu."""
+    merged = {"total_ms": 0.0, "by_type": {}}
+    for source in (existing or {}, incoming or {}):
+        if not isinstance(source, dict):
+            continue
+        merged["total_ms"] = round(merged["total_ms"] + float(source.get("total_ms") or 0), 1)
+        for kind, bucket in (source.get("by_type") or {}).items():
+            if not isinstance(bucket, dict):
+                continue
+            target = merged["by_type"].setdefault(
+                str(kind)[:50], {"count": 0, "ms": 0.0, "retries": 0, "failed": 0})
+            target["count"] += int(bucket.get("count") or 0)
+            target["ms"] = round(target["ms"] + float(bucket.get("ms") or 0), 1)
+            target["retries"] += int(bucket.get("retries") or 0)
+            target["failed"] += int(bucket.get("failed") or 0)
+    return merged
+
+
 class TaskStore:
     def __init__(self, path: Path, rules_path: Optional[Path] = None,
                  recovery_hook: Optional[Callable[[dict, str], dict]] = None):
@@ -174,7 +248,7 @@ class TaskStore:
     def create_task(self, goal: str, target: str = "", timeout_seconds: int = 3600,
                     completion_condition: str = "", agent: str = "unknown",
                     checkpoint_hook: str = "", recovery_hook: str = "",
-                    screenshot_before: str = "") -> dict:
+                    screenshot_before: str = "", items=None) -> dict:
         if not str(goal).strip():
             raise ValueError("goal wajib diisi")
         if timeout_seconds < 1 or timeout_seconds > 86400:
@@ -210,6 +284,8 @@ class TaskStore:
             "recovery_attempts": 0,
             "remaining_risk": "",
             "next_step": "",
+            "items": normalize_items(items),
+            "metrics": {"total_ms": 0.0, "by_type": {}},
         }
         with self.lock:
             data = self._read()
@@ -228,6 +304,9 @@ class TaskStore:
         with self.lock:
             for task in self._read()["tasks"]:
                 if task.get("id") == task_id:
+                    task.setdefault("items", [])
+                    task.setdefault("metrics", {"total_ms": 0.0, "by_type": {}})
+                    task["items_summary"] = items_summary(task["items"])
                     return task
         raise KeyError("Task tidak ditemukan")
 
@@ -419,6 +498,12 @@ class TaskStore:
             verification = task.get("verification") or {}
             if not verification.get("passed") or not str(verification.get("evidence") or "").strip():
                 raise ValueError("Task tidak bisa done tanpa verifikasi lulus dan evidence")
+            summary = items_summary(task.get("items") or [])
+            if summary["remaining"]:
+                raise ValueError(
+                    "Task masih punya %d item belum selesai. Item berikutnya: %s"
+                    % (summary["remaining"],
+                       (summary["next_item"] or {}).get("id", "-")))
             task["status"] = "done"
             task["finished_at"] = now_iso()
             task["remaining_risk"] = redact(remaining_risk)
@@ -444,6 +529,41 @@ class TaskStore:
             if screenshot_after:
                 task["screenshot_after"] = redact(screenshot_after)
                 task["last_screenshot"] = redact(screenshot_after)
+        return self._update(task_id, mutate)
+
+    def set_items(self, task_id: str, items) -> dict:
+        normalized = normalize_items(items)
+        def mutate(task):
+            task["items"] = normalized
+            task["items_summary"] = items_summary(normalized)
+        return self._update(task_id, mutate)
+
+    def update_item(self, task_id: str, item_id: str, status: str,
+                    evidence: str = "") -> dict:
+        status = str(status or "").strip().lower()
+        if status not in ITEM_STATUSES:
+            raise ValueError("status item tidak dikenal: %s" % status)
+        if status == "done" and not str(evidence).strip():
+            raise ValueError("Item done wajib punya evidence")
+        def mutate(task):
+            items = task.get("items") or []
+            for item in items:
+                if item.get("id") == item_id:
+                    item["status"] = status
+                    if evidence:
+                        item["evidence"] = redact(evidence)
+                    item["finished_at"] = now_iso() if status in {"done", "failed", "skipped"} else None
+                    task["items"] = items
+                    task["items_summary"] = items_summary(items)
+                    task["last_heartbeat_at"] = now_iso()
+                    task["last_heartbeat_ts"] = time.time()
+                    return
+            raise KeyError("Item tidak ditemukan")
+        return self._update(task_id, mutate)
+
+    def record_metrics(self, task_id: str, metrics: dict) -> dict:
+        def mutate(task):
+            task["metrics"] = merge_metrics(task.get("metrics"), metrics)
         return self._update(task_id, mutate)
 
     def watchdog_check(self, now: Optional[float] = None) -> list[dict]:
@@ -530,7 +650,7 @@ class TaskStore:
     def report(self, task_id: str) -> dict:
         task = self.get_task(task_id)
         lines = [
-            "# Laporan Task " + task["id"],
+            "# Laporan Task Avelo " + task["id"],
             "",
             "Status: " + str(task.get("status")),
             "Tujuan: " + str(task.get("goal") or "-"),
@@ -559,6 +679,33 @@ class TaskStore:
         else:
             lines.append("- Tidak ada.")
         verification = task.get("verification") or {}
+        summary = items_summary(task.get("items") or [])
+        lines += ["", "## Item tugas"]
+        if task.get("items"):
+            for item in task["items"]:
+                lines.append("- %s %s: %s. Bukti: %s" % (
+                    item.get("id"), item.get("label"), item.get("status"),
+                    item.get("evidence") or "-"))
+            lines.append("- Sisa: %d dari %d. Berikutnya: %s" % (
+                summary["remaining"], summary["total"],
+                (summary["next_item"] or {}).get("id", "-")))
+        else:
+            lines.append("- Tidak ada daftar item.")
+        metrics = task.get("metrics") or {}
+        lines += ["", "## Metrik aksi",
+                  "- Total: %s ms" % metrics.get("total_ms", 0)]
+        by_type = metrics.get("by_type") or {}
+        if by_type:
+            lines.append("")
+            lines.append("| Jenis | Jumlah | Waktu ms | Retry | Gagal |")
+            lines.append("|---|---:|---:|---:|---:|")
+            for kind in sorted(by_type):
+                bucket = by_type[kind]
+                lines.append("| %s | %d | %s | %d | %d |" % (
+                    kind, bucket.get("count", 0), bucket.get("ms", 0),
+                    bucket.get("retries", 0), bucket.get("failed", 0)))
+        else:
+            lines.append("- Belum ada metrik tercatat.")
         lines += [
             "", "## Verifikasi",
             "- Lulus: %s" % ("ya" if verification.get("passed") else "tidak"),
