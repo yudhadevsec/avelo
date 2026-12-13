@@ -13,6 +13,27 @@ Python sudah termasuk di paket rilis.
 
 Versi 1.9.3. Sebelumnya bernama Agent Remote Controller.
 
+## Bekerja dengan agent kamu
+
+![Muse](https://img.shields.io/badge/Claude-API%20%2F%20MCP-444444?style=flat-square)
+![ChatGPT](https://img.shields.io/badge/ChatGPT-API%20%2F%20MCP-444444?style=flat-square)
+![Gemini](https://img.shields.io/badge/Gemini-API%20%2F%20MCP-444444?style=flat-square)
+![Hermes](https://img.shields.io/badge/Hermes-API%20%2F%20MCP-444444?style=flat-square)
+![OpenClaw](https://img.shields.io/badge/OpenClaw-API%20%2F%20MCP-444444?style=flat-square)
+![MCP clients](https://img.shields.io/badge/MCP%20clients-supported-444444?style=flat-square)
+
+Avelo tidak terikat ke satu agent AI. Muse, ChatGPT, Gemini,
+Hermes, OpenClaw, dan client MCP lain bisa memakai Avelo lewat
+HTTP API atau adapter MCP di `avelo_mcp.py`, selama agent itu
+bisa memanggil tools atau membuat request HTTP.
+
+Akses tetap di tangan pemilik laptop. Pemilik menjalankan Avelo,
+menentukan Level Akses saat pairing, dan memberi kode pairing
+sekali pakai ke agent yang terhubung. Agent menukar kode itu
+menjadi token client miliknya. Level Akses, scope, Jenis Izin,
+persetujuan, audit, dan verifier berlaku sama untuk semua agent.
+Pemilik bisa menghentikan Avelo atau rotate token kapan saja.
+
 ## Fitur
 
 - Status, inventory, proses, service, dan cek jaringan
