@@ -1,4 +1,4 @@
-"""Client helper Agent Remote Controller v1.8.1.
+"""Client helper Agent Remote Controller v1.8.2.
 
 Token dibaca dari argumen atau environment AGENT_REMOTE_TOKEN.
 Token tidak pernah di-hardcode di file ini.
@@ -144,7 +144,7 @@ class AgentClient:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Client Agent Remote Controller v1.8.1")
+    parser = argparse.ArgumentParser(description="Client Agent Remote Controller v1.8.2")
     parser.add_argument("base_url", help="Contoh http://100.x.x.x:8765")
     parser.add_argument("--agent", default="Connor")
     parser.add_argument("--task", default="Remote GUI")

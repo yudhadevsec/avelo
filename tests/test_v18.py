@@ -166,7 +166,7 @@ def load_agent(tmp_path, monkeypatch):
 
 def test_api_task_flow_and_emergency_stop(tmp_path, monkeypatch):
     agent = load_agent(tmp_path, monkeypatch)
-    assert agent.VERSION == "1.8.1"
+    assert agent.VERSION == "1.8.2"
     from fastapi.testclient import TestClient
     client = TestClient(agent.app)
     headers = {"Authorization": "Bearer test-token", "X-Agent-Name": "Connor",

@@ -39,7 +39,7 @@ from pydantic import BaseModel, Field
 import task_engine
 import ui_automation
 
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 BASE_DIR = Path(__file__).resolve().parent
 IS_WINDOWS = platform.system() == "Windows"
 STARTED_AT = time.time()

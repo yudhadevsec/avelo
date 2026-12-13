@@ -88,7 +88,7 @@ Nyalakan lagi hanya saat memang dibutuhkan.
 - Accessibility tree bisa berisi nama window dan label UI. Anggap sama sensitifnya dengan screenshot.
 - Value elemen password tidak dikembalikan oleh API UI.
 
-## Task, policy, dan approval v1.8.1
+## Task, policy, dan approval v1.8.2
 
 Helper Windows jalan tersembunyi agar tidak mengganggu pemilik. Menu utama
 tetap terlihat, token tetap tidak dicetak, dan audit log tetap mencatat aksi.
@@ -106,3 +106,5 @@ tetap terlihat, token tetap tidak dicetak, dan audit log tetap mencatat aksi.
 - `tasks.json` dan `device-rules.json` adalah data lokal. Jangan commit.
   Laporan task bisa berisi target, bukti, dan nama screenshot. Cek sebelum kirim.
 - Task tidak bisa selesai tanpa verifikasi dan bukti. Executor sukses saja tidak cukup.
+
+Stop dan Keluar hanya menghentikan agent/watchdog yang command line-nya menunjuk folder ini. PID basi milik proses lain tidak dibunuh.
