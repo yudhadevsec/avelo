@@ -371,10 +371,13 @@ AVELO_URL=http://100.x.x.x:8765 AVELO_TOKEN=<token> python avelo_mcp.py
 The token is still required. Session, Access Level, scope, and
 Permission Type still apply in the agent. The adapter never prints the token.
 
-## Benchmarks
+## Performance
 
-Measured on real Windows laptops, 13 December 2026. Honest numbers,
-including failures:
+![Avelo performance chart](assets/avelo-performance.png)
+
+Measured on real Windows laptops, 13 December 2026. Manual GUI and
+OCR clicks, no console or inspect, no settings changed. OCR language
+en-GB and en-US. Honest numbers, including failures:
 
 - OCR text click on Yudha's laptop: 10 of 10 targets on the first
   attempt, OCR language en-GB. Earlier runs on the same path scored

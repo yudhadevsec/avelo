@@ -359,10 +359,13 @@ AVELO_URL=http://100.x.x.x:8765 AVELO_TOKEN=<token> python avelo_mcp.py
 Token tetap wajib. Session, Level Akses, scope, dan Jenis Izin
 tetap berlaku di agent. Adapter tidak mencetak token.
 
-## Benchmark
+## Performa
 
-Diukur di laptop Windows asli, 13 Desember 2026. Angka jujur,
-termasuk kegagalan:
+![Chart performa Avelo](assets/avelo-performance.png)
+
+Diukur di laptop Windows asli, 13 Desember 2026. Klik GUI dan OCR
+manual, tanpa console atau inspect, tanpa mengubah pengaturan.
+Bahasa OCR en-GB dan en-US. Angka jujur, termasuk kegagalan:
 
 - Klik teks OCR di laptop Yudha: 10 dari 10 target pada percobaan
   pertama, bahasa OCR en-GB. Run sebelumnya di jalur yang sama
