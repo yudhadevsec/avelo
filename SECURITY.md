@@ -1,0 +1,78 @@
+# Keamanan
+
+Agent ini memberi full control ke laptop.
+Anggap token sama seperti password administrator.
+
+## Aturan utama
+
+- Hanya pasang di laptop sendiri atau laptop tim yang setuju.
+- Hanya pakai lewat Tailscale.
+- Jangan buka port agent ke internet publik.
+- Jangan commit token, config, pairing, atau log.
+- Jangan kirim token master ke chat atau grup.
+
+## Token dan pairing
+
+Tiap laptop membuat token master sendiri.
+Token tersimpan lokal dan tidak ditampilkan di menu.
+
+Untuk agent lain, pakai menu `4. Pairing`.
+Kode pairing berlaku 5 menit dan sekali pakai.
+Hasil pairing adalah token client untuk agent itu.
+Di laptop, token client hanya disimpan sebagai hash.
+
+Bila token bocor, pilih `6. Rotate Token`.
+Token lama dan semua pairing lama langsung hangus.
+Setelah rotate, pilih `1. Start` dan pairing ulang.
+
+## Akses jaringan
+
+Agent bind ke IP Tailscale bila terdeteksi.
+Bila tidak terdeteksi, agent hanya jalan di localhost.
+Bind ke `0.0.0.0` ditolak secara bawaan.
+
+Saat Start sebagai administrator, menu membuat firewall rule.
+Rule hanya menerima TCP port agent dari jaringan Tailscale.
+Config `allowed_ips` bisa dipakai untuk membatasi IP client lagi.
+
+Percobaan token gagal dibatasi.
+IP di luar allowlist ditolak.
+
+## Admin dan session
+
+`Start.bat` meminta UAC.
+Agent jalan sebagai administrator agar bisa full control.
+Itu juga berarti agent yang terhubung bisa mengubah sistem.
+
+Satu laptop hanya punya satu session kontrol.
+Agent lain mendapat respons `409` saat session sedang dipakai.
+Session lepas setelah selesai atau 10 menit tidak aktif.
+
+Setiap request harus membawa:
+
+```text
+X-Agent-Name: NamaAgent
+X-Agent-Task: Tugas yang jelas
+```
+
+Nama dan tugas dipakai untuk audit.
+
+## Log
+
+Aksi penting ditulis ke `audit.jsonl`.
+Session ditulis ke `sessions.jsonl`.
+Log agent ditulis ke `agent.log` dan `startup.log`.
+
+Log bisa berisi nama file, perintah shell, dan alamat IP.
+Jangan commit atau kirim log tanpa dicek dulu.
+
+## Stop
+
+Cara paling cepat:
+
+- Pilih `3. Stop`, atau
+- Pilih `7. Keluar`, atau
+- Tutup window menu.
+
+Setelah stop, agent tidak bisa diakses lagi.
+Nyalakan lagi hanya saat memang dibutuhkan.

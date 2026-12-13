@@ -1,0 +1,1550 @@
+"""
+Agent Remote Controller by yudhadevsec.
+
+Agent untuk laptop Windows milik tim sendiri. Dipakai lewat Tailscale.
+Semua endpoint butuh token. Aksi yang mengubah laptop butuh session claim.
+
+Jangan expose port agent ke internet publik.
+Token tidak pernah dicetak dan tidak ditulis ke log.
+"""
+from __future__ import annotations
+
+import base64
+import getpass
+import hashlib
+import io
+import ipaddress
+import json
+import logging
+import os
+import platform
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections import defaultdict, deque
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+
+VERSION = "1.6.0"
+BASE_DIR = Path(__file__).resolve().parent
+IS_WINDOWS = platform.system() == "Windows"
+STARTED_AT = time.time()
+
+CONFIG_FILE = Path(os.environ.get("AGENT_REMOTE_CONFIG", BASE_DIR / "config.json"))
+TOKEN_FILE = Path(os.environ.get("AGENT_REMOTE_TOKEN_FILE", BASE_DIR / "token.txt"))
+LOG_FILE = Path(os.environ.get("AGENT_REMOTE_LOG_FILE", BASE_DIR / "agent.log"))
+AUDIT_FILE = Path(os.environ.get("AGENT_REMOTE_AUDIT_FILE", BASE_DIR / "audit.jsonl"))
+SESSION_FILE = Path(os.environ.get("AGENT_REMOTE_SESSION_FILE", BASE_DIR / "sessions.jsonl"))
+STATE_FILE = Path(os.environ.get("AGENT_REMOTE_STATE_FILE", BASE_DIR / "state.json"))
+PID_FILE = Path(os.environ.get("AGENT_REMOTE_PID_FILE", BASE_DIR / "agent.pid"))
+PAIRING_FILE = Path(os.environ.get("AGENT_REMOTE_PAIRING_FILE", BASE_DIR / "pairing.json"))
+CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clients.json"))
+
+DEFAULT_CONFIG = {
+    "owner_label": "",
+    "host": "auto",
+    "port": 8765,
+    "allowed_ips": [],
+    "allowed_roots": [],
+    "idle_timeout_seconds": 600,
+    "cors_origins": ["http://127.0.0.1:8765", "http://localhost:8765"],
+}
+
+
+def _split_env(name: str) -> list[str]:
+    raw = os.environ.get(name, "")
+    return [item.strip() for item in re.split(r"[;,]", raw) if item.strip()]
+
+
+def load_config(path: Path = CONFIG_FILE) -> dict:
+    config = dict(DEFAULT_CONFIG)
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                config.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
+        except (OSError, ValueError):
+            pass
+    if os.environ.get("AGENT_REMOTE_HOST"):
+        config["host"] = os.environ.get("AGENT_REMOTE_HOST")
+    if os.environ.get("AGENT_REMOTE_PORT"):
+        try:
+            config["port"] = int(os.environ.get("AGENT_REMOTE_PORT"))
+        except ValueError:
+            pass
+    if os.environ.get("AGENT_REMOTE_OWNER_LABEL"):
+        config["owner_label"] = os.environ["AGENT_REMOTE_OWNER_LABEL"]
+    allowed_ips = _split_env("AGENT_REMOTE_ALLOWED_IPS")
+    if allowed_ips:
+        config["allowed_ips"] = allowed_ips
+    allowed_roots = _split_env("AGENT_REMOTE_ALLOWED_ROOTS")
+    if allowed_roots:
+        config["allowed_roots"] = allowed_roots
+    return config
+
+
+def ensure_config_file(path: Path = CONFIG_FILE) -> dict:
+    config = load_config(path)
+    if not path.exists():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+            _restrict_file(path)
+        except OSError:
+            pass
+    return config
+
+
+def _restrict_file(path: Path) -> None:
+    if not IS_WINDOWS:
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+
+
+CONFIG = ensure_config_file()
+PORT = int(CONFIG.get("port") or 8765)
+SESSION_IDLE_SECONDS = int(CONFIG.get("idle_timeout_seconds") or 600)
+SESSION_HEARTBEAT_SECONDS = 300
+SESSION_RETRY_SECONDS = 60
+SESSION_HISTORY_MAX = 20
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_OUTPUT_CHARS = 20000
+
+for _path in (LOG_FILE, AUDIT_FILE, SESSION_FILE, STATE_FILE, PID_FILE):
+    try:
+        _path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    handlers=[logging.FileHandler(LOG_FILE, encoding="utf-8")],
+)
+log = logging.getLogger("agent-remote-controller")
+
+
+def _default_roots() -> list[Path]:
+    home = Path.home()
+    roots = [home / "Documents", home / "Downloads", home / "Desktop"]
+    return [root for root in roots if root.exists()] or [home]
+
+
+def _load_roots() -> list[Path]:
+    raw = CONFIG.get("allowed_roots") or []
+    if raw:
+        return [Path(str(item)).expanduser() for item in raw]
+    return _default_roots()
+
+
+ALLOWED_ROOTS = _load_roots()
+CORS_ORIGINS = [str(item) for item in (CONFIG.get("cors_origins") or []) if str(item).strip()]
+
+
+def is_admin() -> bool:
+    if IS_WINDOWS:
+        try:
+            import ctypes
+
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+    try:
+        return os.geteuid() == 0
+    except AttributeError:
+        return False
+
+
+def _is_tailscale_ip(value: str) -> bool:
+    try:
+        return ipaddress.ip_address(value) in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return False
+
+
+def detect_tailscale_ip() -> str:
+    env_ip = os.environ.get("AGENT_REMOTE_TAILSCALE_IP", "").strip()
+    if _is_tailscale_ip(env_ip):
+        return env_ip
+    for command in (["tailscale", "ip", "-4"], ["tailscale.exe", "ip", "-4"]):
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=2)
+            for line in result.stdout.splitlines():
+                candidate = line.strip()
+                if _is_tailscale_ip(candidate):
+                    return candidate
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            candidate = item[4][0]
+            if _is_tailscale_ip(candidate):
+                return candidate
+    except OSError:
+        pass
+    return ""
+
+
+def choose_bind_host(configured: str, tailscale_ip: str, allow_any: bool = False) -> tuple[str, str]:
+    host = (configured or "auto").strip()
+    if host.lower() == "auto":
+        if tailscale_ip:
+            return tailscale_ip, "tailscale"
+        return "127.0.0.1", "localhost-fallback"
+    if host == "0.0.0.0" and not allow_any:
+        return "127.0.0.1", "any-bind-refused"
+    return host, "configured"
+
+
+TAILSCALE_IP = detect_tailscale_ip()
+HOST, BIND_MODE = choose_bind_host(
+    str(CONFIG.get("host") or "auto"),
+    TAILSCALE_IP,
+    allow_any=os.environ.get("AGENT_REMOTE_ALLOW_ANY_BIND") == "1",
+)
+
+
+def load_or_create_token() -> str:
+    env_token = os.environ.get("AGENT_REMOTE_TOKEN")
+    if env_token:
+        return env_token.strip()
+    if TOKEN_FILE.exists():
+        token = TOKEN_FILE.read_text(encoding="utf-8").strip()
+        if token:
+            return token
+    token = secrets.token_urlsafe(32)
+    try:
+        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TOKEN_FILE.write_text(token, encoding="utf-8")
+        _restrict_file(TOKEN_FILE)
+        log.warning("Token baru dibuat di %s. Jangan kirim token lewat chat.", TOKEN_FILE)
+    except OSError as exc:
+        log.warning("Token tidak bisa disimpan ke %s (%s). Token hanya untuk proses ini.", TOKEN_FILE, exc)
+    return token
+
+
+AGENT_TOKEN = load_or_create_token()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _redact(text: str) -> str:
+    text = re.sub(r"(?i)(bearer\s+)[^\s]+", r"\1[redacted]", text)
+    text = re.sub(r"(?i)((?:token|password|passwd|secret|api[_-]?key)\s*[:=]\s*)[^\s,;]+", r"\1[redacted]", text)
+    return text[:500]
+
+
+def audit(action: str, agent: str, task: str, source: str, detail: str = "", result: str = "ok") -> None:
+    entry = {
+        "time": _now_iso(),
+        "action": action,
+        "agent": agent,
+        "task": task,
+        "source": source,
+        "detail": _redact(detail),
+        "result": result,
+    }
+    try:
+        with AUDIT_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        log.warning("Audit log tidak bisa ditulis: %s", exc)
+
+
+class AuthRateLimiter:
+    def __init__(self, limit: int = 10, window_seconds: int = 300):
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self.failures: dict[str, deque[float]] = defaultdict(deque)
+        self.lock = threading.Lock()
+
+    def is_limited(self, key: str, now: Optional[float] = None) -> bool:
+        now = time.time() if now is None else now
+        with self.lock:
+            queue = self.failures[key]
+            while queue and queue[0] <= now - self.window_seconds:
+                queue.popleft()
+            return len(queue) >= self.limit
+
+    def record_failure(self, key: str, now: Optional[float] = None) -> None:
+        now = time.time() if now is None else now
+        with self.lock:
+            queue = self.failures[key]
+            while queue and queue[0] <= now - self.window_seconds:
+                queue.popleft()
+            queue.append(now)
+
+    def clear(self, key: str) -> None:
+        with self.lock:
+            self.failures.pop(key, None)
+
+
+AUTH_LIMITER = AuthRateLimiter()
+
+
+def _client_ip(request: Optional[Request]) -> str:
+    if request is not None and request.client:
+        return request.client.host
+    return "unknown"
+
+
+def _ip_allowed(client_ip: str) -> bool:
+    allowed = [str(item).strip() for item in (CONFIG.get("allowed_ips") or []) if str(item).strip()]
+    if not allowed:
+        return True
+    if client_ip in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        return True
+    try:
+        address = ipaddress.ip_address(client_ip)
+    except ValueError:
+        return client_ip in allowed
+    for item in allowed:
+        try:
+            if "/" in item:
+                if address in ipaddress.ip_network(item, strict=False):
+                    return True
+            elif address == ipaddress.ip_address(item):
+                return True
+        except ValueError:
+            if client_ip == item:
+                return True
+    return False
+
+
+def _read_json_file(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json_file(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _restrict_file(tmp)
+    tmp.replace(path)
+    _restrict_file(path)
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _client_token_ok(supplied: str) -> bool:
+    digest = _token_hash(supplied)
+    clients = _read_json_file(CLIENTS_FILE).get("clients") or []
+    for client in clients:
+        if isinstance(client, dict) and secrets.compare_digest(str(client.get("token_hash") or ""), digest):
+            return True
+    return False
+
+
+def _check_token(supplied: Optional[str], client_ip: str) -> None:
+    if AUTH_LIMITER.is_limited(client_ip):
+        raise HTTPException(status_code=429, detail="Terlalu banyak percobaan token gagal. Coba lagi nanti.")
+    if not _ip_allowed(client_ip):
+        AUTH_LIMITER.record_failure(client_ip)
+        log.warning("Request ditolak allowlist dari %s", client_ip)
+        raise HTTPException(status_code=403, detail="IP tidak ada di allowlist agent.")
+    if not supplied or not (secrets.compare_digest(supplied, AGENT_TOKEN) or _client_token_ok(supplied)):
+        AUTH_LIMITER.record_failure(client_ip)
+        raise HTTPException(status_code=401, detail="Unauthorized: valid Bearer token required")
+    AUTH_LIMITER.clear(client_ip)
+
+
+def require_auth(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    token: Optional[str] = None,
+) -> bool:
+    supplied = None
+    if authorization and authorization.startswith("Bearer "):
+        supplied = authorization[7:].strip()
+    elif token:
+        supplied = token.strip()
+    _check_token(supplied, _client_ip(request))
+    return True
+
+
+# Session lock: satu agent dalam satu waktu.
+_session_lock = threading.Lock()
+_session_active = None
+_session_history = []
+
+
+def _log_session(event, agent, task, how=None, source=None):
+    entry = {"time": _now_iso(), "event": event, "agent": agent, "task": task}
+    if how:
+        entry["how"] = how
+    if source:
+        entry["source"] = source
+    try:
+        with SESSION_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        log.warning("Session log tidak bisa ditulis: %s", exc)
+
+
+def _session_view(session):
+    if not session:
+        return {
+            "active": False,
+            "agent": None,
+            "task": None,
+            "started_at": None,
+            "last_active_at": None,
+            "idle_seconds": None,
+        }
+    return {
+        "active": True,
+        "agent": session["agent"],
+        "task": session["task"],
+        "started_at": session["started_at"],
+        "last_active_at": session["last_active_at"],
+        "idle_seconds": round(time.time() - session["last_active_ts"], 1),
+    }
+
+
+def _expire_session_locked():
+    global _session_active
+    if _session_active and (time.time() - _session_active["last_active_ts"]) > SESSION_IDLE_SECONDS:
+        old = _session_active
+        _session_active = None
+        _session_history.append(
+            {
+                "agent": old["agent"],
+                "task": old["task"],
+                "started_at": old["started_at"],
+                "ended_at": _now_iso(),
+                "how": "idle",
+            }
+        )
+        del _session_history[:-SESSION_HISTORY_MAX]
+        _log_session("idle timeout", old["agent"], old["task"], how="idle")
+        return old
+    return None
+
+
+def _identity(x_agent_name, x_agent_task):
+    return (x_agent_name or "").strip() or "unknown", (x_agent_task or "").strip()
+
+
+def _busy_response(holder):
+    return JSONResponse(
+        status_code=409,
+        content={
+            "ok": False,
+            "error": "busy",
+            "holder": holder["agent"],
+            "task": holder["task"],
+            "started_at": holder["started_at"],
+            "message": "Agent %s sedang remote sejak %s untuk tugas %s. Tunggu sampai sesi selesai. "
+            "Coba lagi paling cepat %d detik kemudian."
+            % (holder["agent"], holder["started_at"], holder["task"], SESSION_RETRY_SECONDS),
+        },
+    )
+
+
+def require_session(
+    request: Request,
+    x_agent_name: Optional[str] = Header(default=None),
+    x_agent_task: Optional[str] = Header(default=None),
+    auth: bool = Depends(require_auth),
+):
+    name, task = _identity(x_agent_name, x_agent_task)
+    with _session_lock:
+        _expire_session_locked()
+        if _session_active is None:
+            raise HTTPException(
+                status_code=409,
+                detail="No active session. Claim a session first with POST /session/claim.",
+            )
+        holder = _session_active
+        if name != "unknown" and name != holder["agent"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Agent %s sedang remote sejak %s untuk tugas %s. Tunggu sampai sesi selesai."
+                % (holder["agent"], holder["started_at"], holder["task"]),
+            )
+        if name == "unknown":
+            log.warning("Request tanpa identity headers, sesi dipegang %s", holder["agent"])
+        holder["last_active_at"] = _now_iso()
+        holder["last_active_ts"] = time.time()
+        return {
+            "agent": name,
+            "holder": holder["agent"],
+            "task": task or holder["task"],
+            "source": _client_ip(request),
+        }
+
+
+# Windows helpers.
+_mss = None
+_win32 = None
+
+
+def _lazy_mss():
+    global _mss
+    if _mss is None:
+        if not IS_WINDOWS:
+            raise RuntimeError("Screenshot requires Windows 11 (mss). This host is %s." % platform.system())
+        import mss  # type: ignore
+
+        _mss = mss
+    return _mss
+
+
+def _lazy_win32():
+    global _win32
+    if _win32 is None:
+        if not IS_WINDOWS:
+            raise RuntimeError("Mouse/keyboard control requires Windows 11. This host is %s." % platform.system())
+        import ctypes
+
+        _win32 = ctypes.windll.user32
+    return _win32
+
+
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_WHEEL = 0x0800
+KEYEVENTF_KEYUP = 0x0002
+VK = {
+    "enter": 0x0D,
+    "tab": 0x09,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "space": 0x20,
+    "backspace": 0x08,
+    "delete": 0x2E,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "insert": 0x2D,
+    "f1": 0x70,
+    "f2": 0x71,
+    "f3": 0x72,
+    "f4": 0x73,
+    "f5": 0x74,
+    "f6": 0x75,
+    "f7": 0x76,
+    "f8": 0x77,
+    "f9": 0x78,
+    "f10": 0x79,
+    "f11": 0x7A,
+    "f12": 0x7B,
+    "ctrl": 0x11,
+    "alt": 0x12,
+    "shift": 0x10,
+    "win": 0x5B,
+}
+
+
+def capture_jpeg(quality: int = 70) -> bytes:
+    mss_mod = _lazy_mss()
+    from PIL import Image
+
+    with mss_mod.mss() as sct:
+        shot = sct.grab(sct.monitors[1])
+        image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=max(10, min(95, quality)))
+        return buffer.getvalue()
+
+
+def screen_size() -> dict:
+    try:
+        mss_mod = _lazy_mss()
+        with mss_mod.mss() as sct:
+            monitor = sct.monitors[1]
+            return {"width": int(monitor["width"]), "height": int(monitor["height"])}
+    except Exception:
+        return {"width": 0, "height": 0}
+
+
+class MouseRequest(BaseModel):
+    x: Optional[int] = None
+    y: Optional[int] = None
+    click: Optional[str] = Field(default=None, description="left | right | middle | double")
+    scroll: Optional[int] = None
+    drag_x: Optional[int] = None
+    drag_y: Optional[int] = None
+
+
+class KeyboardRequest(BaseModel):
+    text: Optional[str] = Field(default=None, max_length=10000)
+    keys: Optional[list[str]] = None
+
+
+class ShellRequest(BaseModel):
+    command: str = Field(max_length=20000)
+    timeout: int = Field(default=30, ge=1, le=300)
+
+
+class LaunchRequest(BaseModel):
+    name: str = Field(max_length=1000)
+    args: Optional[str] = Field(default="", max_length=4000)
+
+
+class SessionClaimRequest(BaseModel):
+    agent: Optional[str] = None
+    task: Optional[str] = ""
+
+
+class SessionReleaseRequest(BaseModel):
+    agent: Optional[str] = None
+    reason: Optional[str] = ""
+
+
+class SessionHeartbeatRequest(BaseModel):
+    agent: Optional[str] = None
+
+
+class ProcessKillRequest(BaseModel):
+    pid: int = Field(ge=1)
+
+
+class ServiceControlRequest(BaseModel):
+    name: str = Field(max_length=200)
+    action: str = Field(pattern="^(start|stop|restart)$")
+
+
+class NetworkDiagnoseRequest(BaseModel):
+    target: Optional[str] = Field(default=None, max_length=253)
+    port: Optional[int] = Field(default=None, ge=1, le=65535)
+
+
+BLOCKED_SHELL = (
+    "format ",
+    "bcdedit",
+    "shutdown /s",
+    "del /f /s /q c:\\",
+    "rmdir /s /q c:\\",
+    "cipher /w",
+    "reg delete hklm",
+)
+
+
+def run_bounded(command: list[str], timeout: int = 10) -> dict:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        return {
+            "ok": result.returncode == 0,
+            "exit_code": result.returncode,
+            "stdout": result.stdout[-MAX_OUTPUT_CHARS:],
+            "stderr": result.stderr[-MAX_OUTPUT_CHARS:],
+        }
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "exit_code": None, "stdout": "", "stderr": "timeout"}
+    except OSError as exc:
+        return {"ok": False, "exit_code": None, "stdout": "", "stderr": str(exc)}
+
+
+def _memory_info() -> dict:
+    if IS_WINDOWS:
+        try:
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = MemoryStatus()
+            status.dwLength = ctypes.sizeof(MemoryStatus)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+            total = int(status.ullTotalPhys)
+            available = int(status.ullAvailPhys)
+            return {"total_bytes": total, "available_bytes": available, "used_percent": int(status.dwMemoryLoad)}
+        except Exception:
+            return {}
+    try:
+        values = {}
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            key, _, rest = line.partition(":")
+            if key in {"MemTotal", "MemAvailable"}:
+                values[key] = int(rest.strip().split()[0]) * 1024
+        total = values.get("MemTotal", 0)
+        available = values.get("MemAvailable", 0)
+        used = round((total - available) * 100 / total, 1) if total else None
+        return {"total_bytes": total, "available_bytes": available, "used_percent": used}
+    except (OSError, ValueError, IndexError):
+        return {}
+
+
+def _disk_info() -> dict:
+    try:
+        usage = shutil.disk_usage(Path.home())
+        return {
+            "path": str(Path.home()),
+            "total_bytes": usage.total,
+            "used_bytes": usage.used,
+            "free_bytes": usage.free,
+            "used_percent": round(usage.used * 100 / usage.total, 1) if usage.total else None,
+        }
+    except OSError:
+        return {}
+
+
+def _local_ips() -> list[str]:
+    result = []
+    try:
+        for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = item[4][0]
+            if ip not in result:
+                result.append(ip)
+    except OSError:
+        pass
+    return result
+
+
+def _parse_json_output(text: str):
+    text = text.strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, list) else [data]
+    except ValueError:
+        return []
+
+
+def list_processes(limit: int = 100) -> list[dict]:
+    limit = max(1, min(limit, 300))
+    if IS_WINDOWS:
+        command = [
+            "powershell.exe",
+            "-NoProfile",
+            "-Command",
+            "Get-Process | Sort-Object CPU -Descending | Select-Object -First %d Id,ProcessName,CPU,WorkingSet64 | ConvertTo-Json -Compress" % limit,
+        ]
+        data = _parse_json_output(run_bounded(command, timeout=10)["stdout"])
+        return [
+            {
+                "pid": item.get("Id"),
+                "name": item.get("ProcessName"),
+                "cpu_seconds": item.get("CPU"),
+                "memory_bytes": item.get("WorkingSet64"),
+            }
+            for item in data
+            if isinstance(item, dict)
+        ]
+    result = run_bounded(["ps", "-eo", "pid=,comm=,%cpu=,rss="], timeout=10)
+    processes = []
+    for line in result["stdout"].splitlines()[:limit]:
+        parts = line.split(None, 3)
+        if len(parts) == 4:
+            processes.append(
+                {"pid": int(parts[0]), "name": parts[1], "cpu_percent": float(parts[2]), "memory_bytes": int(parts[3]) * 1024}
+            )
+    return processes
+
+
+def list_services(limit: int = 100) -> list[dict]:
+    limit = max(1, min(limit, 300))
+    if IS_WINDOWS:
+        command = [
+            "powershell.exe",
+            "-NoProfile",
+            "-Command",
+            "Get-Service | Select-Object -First %d Name,DisplayName,Status | ConvertTo-Json -Compress" % limit,
+        ]
+        data = _parse_json_output(run_bounded(command, timeout=10)["stdout"])
+        return [
+            {"name": item.get("Name"), "display_name": item.get("DisplayName"), "status": str(item.get("Status"))}
+            for item in data
+            if isinstance(item, dict)
+        ]
+    result = run_bounded(
+        ["systemctl", "list-units", "--type=service", "--no-legend", "--no-pager"], timeout=10
+    )
+    services = []
+    for line in result["stdout"].splitlines()[:limit]:
+        parts = line.split(None, 4)
+        if len(parts) >= 4:
+            services.append({"name": parts[0], "status": parts[2], "display_name": parts[4] if len(parts) > 4 else ""})
+    return services
+
+
+def vm_processes() -> list[dict]:
+    markers = ("vmware", "virtualbox", "vbox", "qemu", "hyper-v", "vmwp", "vmware-vmx", "wsl")
+    return [
+        process
+        for process in list_processes(limit=300)
+        if any(marker in str(process.get("name", "")).lower() for marker in markers)
+    ]
+
+
+def inventory() -> dict:
+    return {
+        "version": VERSION,
+        "hostname": platform.node(),
+        "owner_label": CONFIG.get("owner_label") or "",
+        "user": getpass.getuser(),
+        "os": "%s %s (%s)" % (platform.system(), platform.release(), platform.version()),
+        "is_windows": IS_WINDOWS,
+        "is_admin": is_admin(),
+        "agent_uptime_seconds": round(time.time() - STARTED_AT, 1),
+        "bind_host": HOST,
+        "bind_mode": BIND_MODE,
+        "port": PORT,
+        "tailscale_ip": TAILSCALE_IP,
+        "local_ips": _local_ips(),
+        "cpu_count": os.cpu_count(),
+        "load_average": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
+        "memory": _memory_info(),
+        "disk": _disk_info(),
+        "screen": screen_size(),
+        "allowed_roots": [str(path) for path in ALLOWED_ROOTS],
+        "services": list_services(limit=50),
+        "vm_processes": vm_processes(),
+    }
+
+
+app = FastAPI(title="Agent Remote Controller by yudhadevsec", version=VERSION, docs_url=None, redoc_url=None)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type", "X-Agent-Name", "X-Agent-Task"],
+)
+_server = None
+
+
+class PairRedeemRequest(BaseModel):
+    code: str = Field(max_length=32)
+    client_name: str = Field(default="client", max_length=80)
+
+
+PAIR_LIMITER = AuthRateLimiter(limit=5, window_seconds=300)
+_pair_lock = threading.Lock()
+PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+class PairCreateRequest(BaseModel):
+    minutes: int = Field(default=5, ge=1, le=15)
+
+
+@app.post("/pair/create")
+def pair_create(req: PairCreateRequest, request: Request,
+                authorization: Optional[str] = Header(default=None)):
+    # Hanya CLI lokal pemilik laptop: loopback + token master.
+    # Token client hasil pairing tidak boleh membuat kode baru.
+    client_ip = _client_ip(request)
+    supplied = authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else None
+    if client_ip not in ("127.0.0.1", "::1", "localhost", "testclient") or not supplied \
+            or not secrets.compare_digest(supplied, AGENT_TOKEN):
+        raise HTTPException(status_code=401, detail="Pairing hanya bisa dibuat dari laptop ini.")
+    raw = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
+    code = raw[:4] + "-" + raw[4:]
+    now = int(time.time())
+    normalized = "".join(ch for ch in code.upper() if ch.isalnum())
+    with _pair_lock:
+        _write_json_file(PAIRING_FILE, {
+            "code_hash": hashlib.sha256(normalized.encode()).hexdigest(),
+            "created_at": now,
+            "expires_at": now + req.minutes * 60,
+            "attempts": 0,
+            "max_attempts": 5,
+        })
+    audit("pair.create", "Owner", "pairing", client_ip)
+    return {"ok": True, "code": code, "expires_in_minutes": req.minutes}
+
+
+@app.post("/pair/redeem")
+def pair_redeem(req: PairRedeemRequest, request: Request):
+    client_ip = _client_ip(request)
+    if PAIR_LIMITER.is_limited(client_ip) or not _ip_allowed(client_ip):
+        raise HTTPException(status_code=429, detail="Pairing ditolak. Coba lagi nanti.")
+    with _pair_lock:
+        pairing = _read_json_file(PAIRING_FILE)
+        now = int(time.time())
+        if not pairing or int(pairing.get("expires_at") or 0) < now:
+            try:
+                PAIRING_FILE.unlink(missing_ok=True)
+            except OSError:
+                pass
+            PAIR_LIMITER.record_failure(client_ip)
+            raise HTTPException(status_code=401, detail="Kode pairing tidak berlaku.")
+        attempts = int(pairing.get("attempts") or 0) + 1
+        pairing["attempts"] = attempts
+        normalized = "".join(ch for ch in req.code.upper() if ch.isalnum())
+        digest = hashlib.sha256(normalized.encode()).hexdigest()
+        if attempts > int(pairing.get("max_attempts") or 5) or not secrets.compare_digest(
+            str(pairing.get("code_hash") or ""), digest
+        ):
+            if attempts >= int(pairing.get("max_attempts") or 5):
+                try:
+                    PAIRING_FILE.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            else:
+                _write_json_file(PAIRING_FILE, pairing)
+            PAIR_LIMITER.record_failure(client_ip)
+            raise HTTPException(status_code=401, detail="Kode pairing tidak berlaku.")
+        try:
+            PAIRING_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+        token = secrets.token_urlsafe(32)
+        data = _read_json_file(CLIENTS_FILE)
+        clients = data.get("clients") if isinstance(data.get("clients"), list) else []
+        clients.append({
+            "name": (req.client_name or "client").strip()[:80],
+            "token_hash": _token_hash(token),
+            "created_at": _now_iso(),
+            "source_ip": client_ip,
+        })
+        _write_json_file(CLIENTS_FILE, {"clients": clients})
+    PAIR_LIMITER.clear(client_ip)
+    audit("pair.redeem", req.client_name or "client", "pairing", client_ip)
+    return {"ok": True, "token": token, "hostname": platform.node(), "version": VERSION}
+
+
+@app.get("/health")
+def health(auth: bool = Depends(require_auth)):
+    return {
+        "ok": True,
+        "version": VERSION,
+        "hostname": platform.node(),
+        "is_admin": is_admin(),
+        "uptime_seconds": round(time.time() - STARTED_AT, 1),
+    }
+
+
+@app.get("/status")
+def status(auth: bool = Depends(require_auth)):
+    with _session_lock:
+        _expire_session_locked()
+        session = _session_view(_session_active)
+    warning = None
+    if BIND_MODE == "localhost-fallback":
+        warning = "Tailscale IP tidak terdeteksi. Agent hanya bisa diakses dari laptop ini."
+    elif BIND_MODE == "any-bind-refused":
+        warning = "Bind 0.0.0.0 ditolak. Agent hanya jalan di localhost."
+    if not is_admin():
+        admin_warning = "Agent tidak jalan sebagai administrator. Jalankan ulang lewat Start.bat agar UAC muncul."
+        warning = "%s %s" % (warning, admin_warning) if warning else admin_warning
+    return {
+        "agent": "agent-remote-controller",
+        "version": VERSION,
+        "pid": os.getpid(),
+        "os": "%s %s (%s)" % (platform.system(), platform.release(), platform.version()),
+        "hostname": platform.node(),
+        "owner_label": CONFIG.get("owner_label") or "",
+        "user": getpass.getuser(),
+        "is_windows": IS_WINDOWS,
+        "is_admin": is_admin(),
+        "uptime_seconds": round(time.time() - STARTED_AT, 1),
+        "bind_host": HOST,
+        "bind_mode": BIND_MODE,
+        "port": PORT,
+        "tailscale_ip": TAILSCALE_IP,
+        "screen": screen_size(),
+        "allowed_roots": [str(path) for path in ALLOWED_ROOTS],
+        "windows_features_available": IS_WINDOWS,
+        "session": session,
+        "warning": warning,
+    }
+
+
+@app.get("/inventory")
+def get_inventory(auth: bool = Depends(require_auth)):
+    return {"ok": True, "inventory": inventory()}
+
+
+@app.get("/processes")
+def get_processes(limit: int = 100, auth: bool = Depends(require_auth)):
+    return {"ok": True, "processes": list_processes(limit=limit)}
+
+
+@app.get("/services")
+def get_services(limit: int = 100, auth: bool = Depends(require_auth)):
+    return {"ok": True, "services": list_services(limit=limit)}
+
+
+@app.get("/update-check")
+def update_check(auth: bool = Depends(require_auth)):
+    latest = VERSION
+    version_file = BASE_DIR.parent / "VERSION"
+    try:
+        if version_file.exists():
+            latest = version_file.read_text(encoding="utf-8").strip() or VERSION
+    except OSError:
+        pass
+
+    def parts(value: str):
+        return tuple(int(item) if item.isdigit() else 0 for item in value.split("."))
+
+    return {
+        "ok": True,
+        "current_version": VERSION,
+        "latest_local_version": latest,
+        "update_available": parts(latest) > parts(VERSION),
+        "note": "Cek lokal saja. Agent tidak mengunduh kode dari internet.",
+    }
+
+
+@app.get("/screenshot")
+def screenshot(quality: int = 70, auth: bool = Depends(require_auth)):
+    try:
+        data = capture_jpeg(quality)
+    except Exception as exc:
+        log.warning("Screenshot gagal: %s", exc)
+        raise HTTPException(status_code=501, detail=str(exc))
+    return Response(content=data, media_type="image/jpeg")
+
+
+@app.post("/session/claim")
+def session_claim(
+    req: SessionClaimRequest,
+    request: Request,
+    x_agent_name: Optional[str] = Header(default=None),
+    x_agent_task: Optional[str] = Header(default=None),
+    auth: bool = Depends(require_auth),
+):
+    global _session_active
+    header_name, header_task = _identity(x_agent_name, x_agent_task)
+    name = (req.agent or "").strip() or header_name
+    task = (req.task or "").strip() or header_task
+    source = _client_ip(request)
+    with _session_lock:
+        _expire_session_locked()
+        if _session_active is not None:
+            holder = _session_active
+            if holder["agent"] == name:
+                holder["last_active_at"] = _now_iso()
+                holder["last_active_ts"] = time.time()
+                return {"ok": True, "session": _session_view(holder), "message": "Session already held by you."}
+            _log_session("busy", name, task, source=source)
+            return _busy_response(holder)
+        now = _now_iso()
+        _session_active = {
+            "agent": name,
+            "task": task,
+            "started_at": now,
+            "last_active_at": now,
+            "last_active_ts": time.time(),
+        }
+        _log_session("claim", name, task, source=source)
+        audit("session.claim", name, task, source)
+        return {
+            "ok": True,
+            "session": _session_view(_session_active),
+            "idle_timeout_seconds": SESSION_IDLE_SECONDS,
+            "heartbeat_seconds": SESSION_HEARTBEAT_SECONDS,
+        }
+
+
+@app.post("/session/release")
+def session_release(
+    req: SessionReleaseRequest,
+    request: Request,
+    x_agent_name: Optional[str] = Header(default=None),
+    x_agent_task: Optional[str] = Header(default=None),
+    auth: bool = Depends(require_auth),
+):
+    global _session_active
+    header_name, _header_task = _identity(x_agent_name, x_agent_task)
+    name = (req.agent or "").strip() or header_name
+    source = _client_ip(request)
+    with _session_lock:
+        _expire_session_locked()
+        if _session_active is None:
+            return {"ok": True, "session": _session_view(None), "message": "No active session."}
+        holder = _session_active
+        if name != "Owner" and name != "unknown" and name != holder["agent"]:
+            _log_session("busy", name, req.reason or "", source=source)
+            return _busy_response(holder)
+        how = "owner stop" if name == "Owner" else "normal"
+        _session_history.append(
+            {
+                "agent": holder["agent"],
+                "task": holder["task"],
+                "started_at": holder["started_at"],
+                "ended_at": _now_iso(),
+                "how": how,
+            }
+        )
+        del _session_history[:-SESSION_HISTORY_MAX]
+        _log_session("release", holder["agent"], holder["task"], how=how, source=source)
+        audit("session.release", holder["agent"], holder["task"], source, req.reason or "")
+        _session_active = None
+        return {"ok": True, "session": _session_view(None), "message": "Session released."}
+
+
+@app.post("/session/heartbeat")
+def session_heartbeat(
+    req: SessionHeartbeatRequest,
+    x_agent_name: Optional[str] = Header(default=None),
+    x_agent_task: Optional[str] = Header(default=None),
+    auth: bool = Depends(require_auth),
+):
+    header_name, _header_task = _identity(x_agent_name, x_agent_task)
+    name = (req.agent or "").strip() or header_name
+    with _session_lock:
+        _expire_session_locked()
+        if _session_active is None:
+            raise HTTPException(status_code=409, detail="No active session. Claim a session first with POST /session/claim.")
+        holder = _session_active
+        if name != "unknown" and name != holder["agent"]:
+            return _busy_response(holder)
+        holder["last_active_at"] = _now_iso()
+        holder["last_active_ts"] = time.time()
+        _log_session("heartbeat", holder["agent"], holder["task"])
+        return {"ok": True, "session": _session_view(holder)}
+
+
+@app.get("/sessions")
+def sessions(auth: bool = Depends(require_auth)):
+    with _session_lock:
+        _expire_session_locked()
+        return {"ok": True, "active": _session_view(_session_active), "history": list(reversed(_session_history)), "queue": []}
+
+
+def do_mouse(req: MouseRequest) -> dict:
+    user32 = _lazy_win32()
+    if req.x is not None and req.y is not None:
+        user32.SetCursorPos(int(req.x), int(req.y))
+    if req.drag_x is not None and req.drag_y is not None and req.x is not None and req.y is not None:
+        user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        steps = 20
+        for index in range(1, steps + 1):
+            next_x = int(req.x + (req.drag_x - req.x) * index / steps)
+            next_y = int(req.y + (req.drag_y - req.y) * index / steps)
+            user32.SetCursorPos(next_x, next_y)
+            time.sleep(0.01)
+        user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    if req.scroll:
+        user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, int(req.scroll) * 120, 0)
+    if req.click:
+        click = req.click.lower()
+        down, up = {
+            "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        }.get(click, (None, None))
+        if click == "double":
+            for _ in range(2):
+                user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        elif down is not None:
+            user32.mouse_event(down, 0, 0, 0, 0)
+            user32.mouse_event(up, 0, 0, 0, 0)
+        else:
+            raise HTTPException(status_code=400, detail="click must be left|right|middle|double")
+    import ctypes
+
+    point = ctypes.wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(point))
+    return {"ok": True, "position": [int(point.x), int(point.y)]}
+
+
+def do_keyboard(req: KeyboardRequest) -> dict:
+    user32 = _lazy_win32()
+    if req.text:
+        for char in req.text:
+            vk = user32.VkKeyScanW(ord(char)) & 0xFF
+            user32.keybd_event(vk, 0, 0, 0)
+            user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+    if req.keys:
+        codes = []
+        for key in req.keys:
+            lowered = key.lower()
+            if lowered in VK:
+                codes.append(VK[lowered])
+            elif len(key) == 1:
+                codes.append(user32.VkKeyScanW(ord(key)) & 0xFF)
+            else:
+                raise HTTPException(status_code=400, detail="unknown key: %s" % key)
+        for vk in codes:
+            user32.keybd_event(vk, 0, 0, 0)
+        for vk in reversed(codes):
+            user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+    return {"ok": True}
+
+
+@app.post("/mouse")
+def mouse(req: MouseRequest, session: dict = Depends(require_session)):
+    try:
+        result = do_mouse(req)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc))
+    audit("mouse", session["agent"], session["task"], session["source"], "x=%s y=%s click=%s" % (req.x, req.y, req.click))
+    return result
+
+
+@app.post("/keyboard")
+def keyboard(req: KeyboardRequest, session: dict = Depends(require_session)):
+    try:
+        result = do_keyboard(req)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc))
+    audit(
+        "keyboard",
+        session["agent"],
+        session["task"],
+        session["source"],
+        "text_len=%d keys=%s" % (len(req.text or ""), req.keys),
+    )
+    return result
+
+
+@app.post("/shell")
+def shell(req: ShellRequest, session: dict = Depends(require_session)):
+    lowered = req.command.strip().lower()
+    for blocked in BLOCKED_SHELL:
+        if blocked in lowered:
+            audit("shell", session["agent"], session["task"], session["source"], req.command, result="blocked")
+            raise HTTPException(status_code=403, detail="Blocked command pattern: %r" % blocked)
+    command = (
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", req.command]
+        if IS_WINDOWS
+        else ["bash", "-lc", req.command]
+    )
+    result = run_bounded(command, timeout=req.timeout)
+    if result["stderr"] == "timeout" and result["exit_code"] is None:
+        audit("shell", session["agent"], session["task"], session["source"], req.command, result="timeout")
+        raise HTTPException(status_code=504, detail="Command timed out after %ds" % req.timeout)
+    audit(
+        "shell",
+        session["agent"],
+        session["task"],
+        session["source"],
+        "sha256=%s command=%s" % (hashlib.sha256(req.command.encode()).hexdigest()[:12], req.command),
+        result="exit=%s" % result["exit_code"],
+    )
+    return {"ok": True, "exit_code": result["exit_code"], "stdout": result["stdout"], "stderr": result["stderr"]}
+
+
+@app.post("/apps/launch")
+def launch(req: LaunchRequest, session: dict = Depends(require_session)):
+    try:
+        if IS_WINDOWS:
+            subprocess.Popen(
+                ["cmd", "/c", "start", "", req.name, req.args or ""],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            subprocess.Popen(req.name.split() + ([req.args] if req.args else []), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit("apps.launch", session["agent"], session["task"], session["source"], "%s %s" % (req.name, req.args or ""))
+    return {"ok": True, "launched": req.name}
+
+
+@app.post("/processes/kill")
+def kill_process(req: ProcessKillRequest, session: dict = Depends(require_session)):
+    if req.pid in {os.getpid(), os.getppid(), 0, 1, 4}:
+        raise HTTPException(status_code=403, detail="PID ini dilindungi.")
+    if IS_WINDOWS:
+        result = run_bounded(["taskkill", "/PID", str(req.pid), "/T", "/F"], timeout=15)
+    else:
+        result = run_bounded(["kill", "-TERM", str(req.pid)], timeout=15)
+    audit("processes.kill", session["agent"], session["task"], session["source"], "pid=%d" % req.pid, result=str(result["exit_code"]))
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["stderr"] or result["stdout"] or "Gagal menghentikan proses.")
+    return {"ok": True, "pid": req.pid}
+
+
+@app.post("/services/control")
+def control_service(req: ServiceControlRequest, session: dict = Depends(require_session)):
+    if not re.fullmatch(r"[A-Za-z0-9_.@\- ]+", req.name):
+        raise HTTPException(status_code=400, detail="Nama service tidak valid.")
+    if IS_WINDOWS:
+        if req.action == "restart":
+            first = run_bounded(["sc.exe", "stop", req.name], timeout=30)
+            second = run_bounded(["sc.exe", "start", req.name], timeout=30)
+            result = second if second["ok"] else first
+        else:
+            result = run_bounded(["sc.exe", req.action, req.name], timeout=30)
+    else:
+        result = run_bounded(["systemctl", req.action, req.name], timeout=30)
+    audit(
+        "services.control",
+        session["agent"],
+        session["task"],
+        session["source"],
+        "%s %s" % (req.action, req.name),
+        result=str(result["exit_code"]),
+    )
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["stderr"] or result["stdout"] or "Gagal mengontrol service.")
+    return {"ok": True, "name": req.name, "action": req.action}
+
+
+@app.post("/network/diagnose")
+def network_diagnose(req: NetworkDiagnoseRequest, auth: bool = Depends(require_auth)):
+    result = {
+        "ok": True,
+        "hostname": platform.node(),
+        "tailscale_ip": TAILSCALE_IP,
+        "local_ips": _local_ips(),
+        "bind_host": HOST,
+        "bind_mode": BIND_MODE,
+    }
+    if req.target:
+        if not re.fullmatch(r"[A-Za-z0-9.\-:]+", req.target):
+            raise HTTPException(status_code=400, detail="Target tidak valid.")
+        try:
+            result["resolved_ips"] = sorted({item[4][0] for item in socket.getaddrinfo(req.target, None)})
+        except OSError as exc:
+            result["resolved_ips"] = []
+            result["dns_error"] = str(exc)
+        ping = ["ping", "-n", "2", req.target] if IS_WINDOWS else ["ping", "-c", "2", "-W", "2", req.target]
+        result["ping"] = run_bounded(ping, timeout=8)
+        if req.port:
+            started = time.time()
+            try:
+                with socket.create_connection((req.target, req.port), timeout=3):
+                    result["tcp"] = {"ok": True, "port": req.port, "seconds": round(time.time() - started, 3)}
+            except OSError as exc:
+                result["tcp"] = {"ok": False, "port": req.port, "error": str(exc)}
+    return result
+
+
+def _resolve_inside_root(path_str: str) -> Path:
+    path = Path(path_str).expanduser()
+    if not path.is_absolute():
+        path = ALLOWED_ROOTS[0] / path
+    path = path.resolve()
+    if not any(path == root.resolve() or path.is_relative_to(root.resolve()) for root in ALLOWED_ROOTS):
+        raise HTTPException(status_code=403, detail="Path is outside the allowed roots")
+    return path
+
+
+@app.get("/files")
+def list_files(path: str = "", auth: bool = Depends(require_auth)):
+    target = _resolve_inside_root(path or str(ALLOWED_ROOTS[0]))
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Path not found")
+    if target.is_file():
+        return {"path": str(target), "is_file": True, "size": target.stat().st_size}
+    items = []
+    for child in sorted(target.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower())):
+        try:
+            items.append(
+                {
+                    "name": child.name,
+                    "path": str(child),
+                    "is_dir": child.is_dir(),
+                    "size": child.stat().st_size if child.is_file() else 0,
+                }
+            )
+        except OSError:
+            continue
+    return {"path": str(target), "is_dir": True, "items": items, "allowed_roots": [str(path) for path in ALLOWED_ROOTS]}
+
+
+@app.get("/files/download")
+def download_file(path: str, request: Request, auth: bool = Depends(require_auth)):
+    target = _resolve_inside_root(path)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    audit("files.download", "unknown", "", _client_ip(request), str(target))
+    return StreamingResponse(
+        target.open("rb"),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="%s"' % target.name},
+    )
+
+
+@app.post("/files/upload")
+async def upload_file(path: str = "", file: UploadFile = File(...), session: dict = Depends(require_session)):
+    target_dir = _resolve_inside_root(path or str(ALLOWED_ROOTS[0]))
+    if not target_dir.is_dir():
+        raise HTTPException(status_code=400, detail="Upload target must be a directory inside an allowed root")
+    destination = target_dir / Path(file.filename or "upload.bin").name
+    total = 0
+    try:
+        with destination.open("wb") as handle:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    handle.close()
+                    destination.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail="File terlalu besar. Batas 50 MB.")
+                handle.write(chunk)
+    except HTTPException:
+        raise
+    audit("files.upload", session["agent"], session["task"], session["source"], "%s (%d bytes)" % (destination, total))
+    return {"ok": True, "path": str(destination), "size": total}
+
+
+@app.post("/agent/stop")
+def stop_agent(session: dict = Depends(require_session)):
+    audit("agent.stop", session["agent"], session["task"], session["source"])
+
+    def shutdown():
+        time.sleep(0.5)
+        if _server is not None:
+            _server.should_exit = True
+        else:
+            os._exit(0)
+
+    threading.Thread(target=shutdown, daemon=True).start()
+    return {"ok": True, "message": "Agent berhenti."}
+
+
+@app.websocket("/live")
+async def live(ws: WebSocket):
+    token = ws.query_params.get("token", "")
+    client_ip = ws.client.host if ws.client else "unknown"
+    try:
+        _check_token(token, client_ip)
+    except HTTPException:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    log.info("Live WebSocket terhubung dari %s", client_ip)
+    try:
+        while True:
+            try:
+                frame = capture_jpeg(quality=55)
+                await ws.send_text(
+                    json.dumps(
+                        {
+                            "type": "frame",
+                            "image": base64.b64encode(frame).decode("ascii"),
+                            "screen": screen_size(),
+                        }
+                    )
+                )
+            except Exception as exc:
+                await ws.send_text(json.dumps({"type": "error", "detail": str(exc)}))
+            message = await _websocket_wait(ws, timeout=0.5)
+            if message is not None:
+                await _handle_live_input(message, client_ip)
+    except WebSocketDisconnect:
+        log.info("Live WebSocket terputus")
+
+
+async def _websocket_wait(ws: WebSocket, timeout: float):
+    import asyncio
+
+    try:
+        return await asyncio.wait_for(ws.receive_text(), timeout=timeout)
+    except asyncio.TimeoutError:
+        return None
+
+
+async def _handle_live_input(message: str, client_ip: str):
+    try:
+        data = json.loads(message)
+    except ValueError:
+        return
+    with _session_lock:
+        _expire_session_locked()
+        if _session_active is None:
+            return
+        holder = dict(_session_active)
+    try:
+        if data.get("type") == "mouse":
+            do_mouse(MouseRequest(**{k: v for k, v in data.items() if k in ("x", "y", "click", "scroll", "drag_x", "drag_y")}))
+            audit("live.mouse", holder["agent"], holder["task"], client_ip)
+        elif data.get("type") == "keyboard":
+            do_keyboard(KeyboardRequest(**{k: v for k, v in data.items() if k in ("text", "keys")}))
+            audit("live.keyboard", holder["agent"], holder["task"], client_ip)
+    except Exception as exc:
+        log.warning("Live input gagal: %s", exc)
+
+
+def write_state() -> None:
+    state = {
+        "version": VERSION,
+        "pid": os.getpid(),
+        "hostname": platform.node(),
+        "owner_label": CONFIG.get("owner_label") or "",
+        "bind_host": HOST,
+        "bind_mode": BIND_MODE,
+        "port": PORT,
+        "tailscale_ip": TAILSCALE_IP,
+        "is_admin": is_admin(),
+        "started_at": _now_iso(),
+    }
+    try:
+        STATE_FILE.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError as exc:
+        log.warning("State tidak bisa ditulis: %s", exc)
+
+
+def main() -> None:
+    global _server
+    import uvicorn
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if not IS_WINDOWS:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((HOST, PORT))
+        sock.listen(128)
+    except OSError as exc:
+        log.error("Agent gagal bind %s:%s: %s", HOST, PORT, exc)
+        raise SystemExit("Agent gagal start: alamat %s:%s tidak bisa dipakai. Lihat startup.log." % (HOST, PORT))
+    write_state()
+    if BIND_MODE == "localhost-fallback":
+        log.warning("Tailscale IP tidak terdeteksi. Agent hanya jalan di localhost.")
+    if BIND_MODE == "any-bind-refused":
+        log.warning("Bind 0.0.0.0 ditolak. Agent hanya jalan di localhost.")
+    if not is_admin():
+        log.warning("Agent tidak jalan sebagai administrator. Jalankan lewat Start.bat agar UAC muncul.")
+    log.info("Agent Remote Controller by yudhadevsec %s jalan di %s:%s (%s)", VERSION, HOST, PORT, BIND_MODE)
+    config = uvicorn.Config(app, host=HOST, port=PORT, log_level="info")
+    _server = uvicorn.Server(config)
+    try:
+        _server.run(sockets=[sock])
+    finally:
+        try:
+            if PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                PID_FILE.unlink(missing_ok=True)
+                STATE_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()
