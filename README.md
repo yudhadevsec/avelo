@@ -1,89 +1,251 @@
+[English](README.md) | [Bahasa Indonesia](README.id.md)
+
 ![Avelo](assets/avelo-banner.png)
 
 # Avelo
 
-Remote control laptop Windows tim lewat Tailscale.
-Screenshot, mouse, keyboard, shell, file, dan task queue dalam satu agent.
-Tanpa installer. Tanpa GUI.
+Secure, flexible, lightweight autonomous remote agent.
 
-Versi 1.9.1. Sebelumnya bernama Agent Remote Controller.
+Avelo lets an approved agent control a Windows laptop over Tailscale:
+screenshot, mouse, keyboard, shell, files, and a task queue in one agent.
+No installer. No separate GUI. Python is bundled in the release package.
 
-## Fitur
+Version 1.9.2. Previously named Agent Remote Controller.
 
-- Status, inventory, proses, service, dan cek jaringan
-- Screenshot layar penuh dan wilayah
-- Mouse, keyboard, scroll, drag bertahap `drag_path`
-- Batch action satu request, dengan metrik per aksi
-- Live view WebSocket dan accessibility tree Windows UI Automation
-- PowerShell sebagai administrator, tanpa jendela console berulang
-- File di folder yang diizinkan: lihat, unduh, unggah
-- Task queue: policy hijau kuning merah, approval, verifier, laporan
-- Item tugas bisa dilanjutkan setelah sesi putus
-- MCP adapter `avelo_mcp.py` untuk client MCP
-- RBAC: role owner, operator, viewer, auditor
-- Mode izin strict, balanced, free dari menu Settings
-- Approval di menu CMD: Allow once, Always allow,
-  Always allow forever, Deny
+## Features
 
-Klik teks OCR belum ada. Endpoint-nya menjawab 501.
-Fitur itu menunggu mesin OCR offline yang bersih.
+- Status, inventory, processes, services, and network checks
+- Full screen and region screenshots
+- Mouse, keyboard, scroll, and stepped drag with `drag_path`
+- Batch actions in one request, with per action metrics
+- Live view over WebSocket and the Windows UI Automation tree
+- PowerShell as administrator, without repeated console windows
+- Files in allowed folders: list, download, and upload
+- Task queue with green, yellow, and red policy, approval,
+  verifier, and Markdown reports
+- Task items that can resume after a session ends
+- Layered detection: browser CDP, UI tree, OCR text, then
+  region screenshot. Every result reports the path used
+- OCR text click with built in Windows.Media.Ocr.
+  Offline, with no separate installer and no model download
+- Browser CDP on localhost for Chrome and Edge
+- Region hash and wait for screen change
+- MCP adapter `avelo_mcp.py` for MCP clients
+- Access Level at pairing: who may do what
+- Permission Type: when Avelo asks first
+- Easy Mode for a simple menu, Advanced Mode for all options
+- Guide with automatic readiness checks and a Ready to set result
+- Interface language choice: English or Indonesia
+- Bright green RUNNING and bright red STOPPED status in the menu.
+  `NO_COLOR` is respected
+- Pairing code and countdown timer in a clear table, both in bold.
+  The timer stops when the code is used, expires, or a key is pressed
+- A short planet logo splash in the center of the terminal, then a
+  small logo stays in the menu. The background follows the terminal
 
-## Cara mulai
+## Requirements
 
-1. Pastikan Tailscale aktif di tailnet yang sama.
-2. Unzip paket rilis ke folder mana pun.
-3. Double-click `Start.bat`, klik Yes pada UAC.
-4. Pilih `1. Start`. Pastikan status `RUNNING` dan `Admin: ya`.
-5. Pilih `4. Pairing`, lalu pilih role token client.
-   Beri kode pairing ke agent yang akan terhubung.
+- Windows 10 or Windows 11
+- Tailscale, on the same tailnet as the connecting agent
+- Administrator approval through UAC at start
+- A Windows OCR language pack for OCR text click, if not already installed
 
-Menu harus tetap terbuka.
-Keluar dari menu menghentikan agent dan watchdog,
-lalu memverifikasi tidak ada proses helper tersisa.
+Python does not need to be installed. The release package includes it.
+
+## Installation
+
+1. Make sure Tailscale is active on the same tailnet.
+2. Unzip the release package to any folder.
+3. Double click `Start.bat`, then click Yes on the UAC prompt.
+4. Choose `1. Start`. Check that the status is `RUNNING`
+   and `Admin: Yes`.
+5. Choose `5. Guide`. When every check passes, it shows Ready to set.
+6. Choose `4. Pairing`, then choose the Access Level.
+   Give the pairing code to the agent that will connect.
+
+Keep the menu open. Exit stops Avelo.
+
+## Pairing
+
+The laptop owner chooses `4. Pairing` in the menu and picks an
+Access Level. The code is valid for 5 minutes and can be used once.
+The connecting agent exchanges the code for its own client token.
+See [API.md](API.md) for the redeem request.
+
+The master token is never shown in the menu and is never printed
+to a log. Client tokens are stored on the laptop only as hashes.
+Share the pairing code and the owner name only. Never share a token.
 
 ## Menu
+
+Easy Mode is the default:
 
 1. Start
 2. Status
 3. Stop
 4. Pairing
-5. Logs
-6. Rotate Token
-7. Keluar
-8. Settings
-9. Approval
+5. Guide
+6. Language / Bahasa
+7. Advanced Mode
+8. Exit
 
-## Keamanan
+If a permission request is waiting, Permission Requests also appears
+in Easy Mode, before Language / Bahasa.
 
-- Bind hanya ke Tailscale atau localhost. Jangan expose ke internet.
-- Semua endpoint butuh token. Aksi kontrol butuh session claim.
-- Satu laptop, satu session aktif.
-- Token client punya role dan scope `read`, `file`, `shell`, `gui`, `admin`.
-- Viewer hanya status dan screenshot. Auditor hanya status, log, laporan.
-- Operator mengendalikan GUI dan shell sesuai scope.
-- Owner penuh, termasuk atur izin dan token.
-- Mode balanced adalah bawaan: hijau bebas, kuning perlu approval,
-  merah diblokir. Strict meminta approval untuk kuning dan merah.
-  Free membebaskan aksi dalam scope, merah tetap diblokir.
-- Approval diputuskan pemilik di menu `9. Approval`.
-  Always allow berlaku selama agent jalan.
-  Always allow forever tersimpan lokal sampai dicabut di `8. Settings`.
-- Pairing sekali pakai, berlaku 5 menit.
-- Pemilik bisa stop agent kapan saja dari menu.
-- Token tidak pernah dicetak dan tidak ditulis ke log.
+Advanced Mode keeps items 1 to 5 the same and adds:
+
+6. Logs
+7. Permission Settings
+8. Permission Requests
+9. Rotate Token
+10. Language / Bahasa
+11. Easy Mode
+12. Exit
+
+Exit is always last. The chosen mode is saved locally.
+
+## Language
+
+Choose Language / Bahasa in the menu, then English or Indonesia.
+The choice is saved locally in `language.txt` and applies to the menu,
+pairing, permission requests, and status labels.
+`AVELO_LANGUAGE=en` or `AVELO_LANGUAGE=id` overrides the saved choice.
+Without a saved choice, Avelo follows the system language,
+then defaults to Indonesia.
+
+## Access Level
+
+Access Level is chosen at pairing. It decides who may do what.
+
+| Access Level | May do | Internal role |
+|---|---|---|
+| Full Access | Everything, including permission settings and tokens | `owner` |
+| Control | Control the screen and run commands, within scope | `operator` |
+| View Only | View status and screenshot only | `viewer` |
+| Log Only | View status, audit log, and task reports only | `auditor` |
+
+Older pairings without a role keep Control with full scope,
+so existing connections do not break.
+
+## Permission Type
+
+Permission Type decides when Avelo asks first.
+It is separate from Access Level.
+Change it in Advanced Mode under Permission Settings.
+Balanced is the default.
+
+| Permission Type | Normal actions | Risky actions | Dangerous actions |
+|---|---|---|---|
+| Strict | Run | Ask first | Ask first |
+| Balanced | Run | Ask first | Blocked |
+| Free | Run | Run, within scope | Blocked |
+
+Permission requests are decided by the laptop owner in the
+Permission Requests menu:
+
+- Allow this once
+- Always allow while Avelo runs
+- Always allow, also after Avelo restarts
+- Deny
+
+In Strict, the two Always allow choices are unavailable.
+Temporary permission lasts only while Avelo runs.
+Permanent permission is stored locally until revoked in
+Permission Settings. No one can approve their own request.
+
+## Guide: Ready to Set
+
+Choose `5. Guide`, or run `agentctl guide`.
+Guide checks administrator rights, Tailscale, address and port,
+the running agent, firewall, pairing, Access Level, Permission Type,
+OCR readiness, and UI tree readiness.
+Each check shows pass or not yet, with the fix when it does not pass.
+When every check passes, Guide shows Ready to set.
+
+In the menu, `[OK]` and Ready to set are bright green and bold,
+warnings are yellow and bold, and failed checks are bright red and bold.
+
+## Detection and OCR
+
+Detection runs in layers, in this order:
+
+1. Browser CDP, for Chrome and Edge with remote debugging on localhost
+2. UI tree, through Windows UI Automation, with a Win32 fallback
+3. OCR text, through built in Windows.Media.Ocr
+4. Region screenshot, then a coordinate click as the last path
+
+Every result reports the path used and the attempts per layer.
+Duplicate candidates are refused. A word that only appears inside a
+longer phrase, for example Video inside Video singkat, is not clicked.
+The agent does not guess a click. Choose an occurrence or narrow
+the region instead.
+
+OCR runs locally on the laptop. Region images are not sent out.
+Windows OCR gives no confidence score, so the `confidence` field
+is always `null`. If OCR is unavailable, the endpoint answers `501`
+with a clear reason.
+
+CDP is read from localhost only. Never expose the CDP port.
+Avelo does not enable CDP and does not change how the browser is opened.
+
+## MCP
+
+`avelo_mcp.py` is an MCP stdio server that wraps the HTTP API.
+Tools: `avelo_status`, `avelo_claim`, `avelo_release`,
+`avelo_screenshot`, `avelo_batch`, `avelo_find_smart`,
+`avelo_click_smart`, and `avelo_shell`.
+
+```bash
+AVELO_URL=http://100.x.x.x:8765 AVELO_TOKEN=<token> python avelo_mcp.py
+```
+
+The token is still required. Session, Access Level, scope, and
+Permission Type still apply in the agent. The adapter never prints the token.
+
+## Benchmarks
+
+Measured on real Windows laptops, 13 December 2026. Honest numbers,
+including failures:
+
+- OCR text click on Yudha's laptop: 10 of 10 targets on the first
+  attempt, OCR language en-GB. Earlier runs on the same path scored
+  8 of 10, then 9 of 10, before the final fixes. The first run on
+  Pasha's laptop scored 5 of 10, which drove those fixes.
+- Brutal benchmark on Yudha's laptop, a different flow across
+  Explorer and Chrome and Firefox: 13 of 15 visible OCR text clicks
+  on the first attempt. The two misses were the short word Yes,
+  not found, and a second View read as part of a phrase.
+  The run stopped early when the service restarted, so Settings,
+  Control Panel, Notepad, Calculator, and a clean session release
+  were not tested in that run.
+- Region screenshot on Pasha's laptop in v1.9.1: 44% faster and
+  88% smaller than a full screen screenshot.
+
+## Security
+
+- Bind only to Tailscale or localhost. Never expose Avelo to the internet.
+- Every endpoint needs a token. Control actions need a session claim.
+- One laptop, one active control session.
+- Pairing is single use and valid for 5 minutes.
+- The owner can stop Avelo at any time from the menu.
+- Tokens are never printed and never written to a log.
+- Treat a token like an administrator password.
+  If a token leaks, use Rotate Token in Advanced Mode,
+  then start and pair again.
 
 Detail: [SECURITY.md](SECURITY.md).
 
-## Dokumen
+## Documents
 
-- [API.md](API.md): endpoint dan contoh request.
-- [CHANGELOG.md](CHANGELOG.md): perubahan tiap versi.
-- [SECURITY.md](SECURITY.md): aturan token dan akses.
-- [BUILD-RUNTIME.md](BUILD-RUNTIME.md): paket rilis.
+- [README.id.md](README.id.md): Indonesian version of this file
+- [API.md](API.md): endpoints and example requests
+- [CHANGELOG.md](CHANGELOG.md): changes per version
+- [SECURITY.md](SECURITY.md): token and access rules
+- [BUILD-RUNTIME.md](BUILD-RUNTIME.md): release package
+- [RELEASE-NOTES-v1.9.2.md](RELEASE-NOTES-v1.9.2.md): this release
+- [LICENSE](LICENSE): Apache License 2.0
 
-## Status uji
+## License
 
-Terverifikasi di laptop Yudha, Ihsan, dan Pasha pada versi sebelumnya.
-v1.9.0 terverifikasi di laptop Pasha, termasuk benchmark GUI umum.
-v1.9.1 lulus tes otomatis di Linux.
-Uji menu Settings dan Approval di Windows asli masih menunggu.
+Apache License 2.0. Copyright 2026 Yudha Pratama.
+See [LICENSE](LICENSE).

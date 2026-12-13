@@ -36,11 +36,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+import browser_cdp
+import detection
+import ocr_windows
 import rbac
 import task_engine
 import ui_automation
 
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 BASE_DIR = Path(__file__).resolve().parent
 IS_WINDOWS = platform.system() == "Windows"
 STARTED_AT = time.time()
@@ -827,6 +830,86 @@ def capture_jpeg_region(quality: int = 70, region: Optional[dict] = None) -> tup
         return buffer.getvalue(), meta
 
 
+def capture_image_region(region: Optional[dict] = None):
+    """Ambil gambar wilayah layar sebagai PIL Image dan meta."""
+    mss_mod = _lazy_mss()
+    from PIL import Image
+
+    with mss_mod.mss() as sct:
+        monitor = sct.monitors[1]
+        screen = {"width": int(monitor["width"]), "height": int(monitor["height"])}
+        if region is None:
+            meta = {"x": 0, "y": 0, "width": screen["width"],
+                    "height": screen["height"],
+                    "screen_width": screen["width"],
+                    "screen_height": screen["height"]}
+            shot = sct.grab(monitor)
+        else:
+            meta = validate_region(region.get("x"), region.get("y"),
+                                   region.get("width"), region.get("height"), screen)
+            shot = sct.grab({"left": int(monitor["left"]) + meta["x"],
+                             "top": int(monitor["top"]) + meta["y"],
+                             "width": meta["width"], "height": meta["height"]})
+        image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        return image, meta
+
+
+def capture_png_region(region: Optional[dict] = None) -> tuple[bytes, dict, float]:
+    """Ambil PNG wilayah untuk OCR. Wilayah kecil diperbesar 2x.
+
+    Mengembalikan png, meta wilayah layar, dan scale gambar.
+    Koordinat OCR dibagi scale lalu digeser offset meta.
+    """
+    image, meta = capture_image_region(region)
+    scale = 1.0
+    if image.width < 1200 and image.width * 2 <= 2600:
+        image = image.resize((image.width * 2, image.height * 2))
+        scale = 2.0
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue(), meta, scale
+
+
+def region_hash(region: Optional[dict] = None, quality: int = 45,
+                capture=None) -> dict:
+    """Hash satu wilayah layar untuk deteksi perubahan."""
+    capture = capture or capture_jpeg_region
+    data, meta = capture(quality, region)
+    return {"ok": True, "hash": frame_hash(data), "region": meta,
+            "bytes": len(data)}
+
+
+def wait_region_change(region: Optional[dict] = None,
+                       previous_hash: str = "",
+                       timeout_ms: int = 10000, poll_ms: int = 250,
+                       hash_provider=None, sleep=time.sleep,
+                       clock=time.monotonic) -> dict:
+    """Tunggu hash wilayah berubah. Tanpa screenshot penuh berulang."""
+    timeout_ms = max(0, min(120000, int(timeout_ms)))
+    poll_ms = max(50, min(5000, int(poll_ms)))
+    provider = hash_provider or (lambda: region_hash(region))
+    first = provider()
+    baseline = previous_hash or first["hash"]
+    if previous_hash and first["hash"] != baseline:
+        return {"ok": True, "changed": True, "attempts": 1,
+                "previous_hash": baseline, "hash": first["hash"],
+                "region": first.get("region")}
+    deadline = clock() + timeout_ms / 1000.0
+    attempts = 1
+    current = first
+    while clock() < deadline:
+        sleep(poll_ms / 1000.0)
+        current = provider()
+        attempts += 1
+        if current["hash"] != baseline:
+            return {"ok": True, "changed": True, "attempts": attempts,
+                    "previous_hash": baseline, "hash": current["hash"],
+                    "region": current.get("region")}
+    return {"ok": False, "changed": False, "timeout": True,
+            "attempts": attempts, "previous_hash": baseline,
+            "hash": current["hash"], "region": current.get("region")}
+
+
 # Batas wajar drag_path. Di luar ini request ditolak sebelum mouse bergerak.
 DRAG_PATH_MAX_POINTS = 12
 DRAG_PATH_MAX_DURATION_MS = 30000
@@ -965,12 +1048,7 @@ def read_metrics() -> dict:
         return {kind: dict(bucket) for kind, bucket in _read_metrics.items()}
 
 
-OCR_NOT_AVAILABLE = (
-    "OCR lokal belum tersedia di bundle Avelo v1.9.1. "
-    "Tidak ada mesin OCR offline tanpa installer terpisah di paket ini. "
-    "Fitur klik teks menunggu mesin OCR offline yang bersih. Endpoint ini tidak menebak posisi teks. Gunakan screenshot wilayah dan "
-    "klik koordinat, atau klik elemen UI Automation."
-)
+OCR_NOT_AVAILABLE = ocr_windows.OCR_UNAVAILABLE
 
 
 class MouseRequest(BaseModel):
@@ -1057,11 +1135,58 @@ class BatchRequest(BaseModel):
     task_id: str = Field(default="", max_length=100)
 
 
-class FindTextRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=500)
+class RegionFields(BaseModel):
+    """Region bersarang atau datar, keduanya diterima.
+
+    Bentuk resmi: {"region": {"x":0,"y":0,"width":640,"height":360}}
+    Bentuk datar: {"x":0,"y":0,"width":640,"height":360}
+    Bentuk datar dulu diabaikan diam-diam sehingga hash selalu
+    layar penuh. Sekarang keduanya sama.
+    """
+
     region: Optional[dict] = None
+    x: Optional[int] = None
+    y: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+
+    def resolved_region(self) -> Optional[dict]:
+        flat = {key: getattr(self, key)
+                for key in ("x", "y", "width", "height")}
+        if any(value is not None for value in flat.values()):
+            return flat
+        return self.region
+
+
+def action_region(action: dict) -> Optional[dict]:
+    flat = {key: action.get(key) for key in ("x", "y", "width", "height")}
+    if any(value is not None for value in flat.values()):
+        return flat
+    return action.get("region")
+
+
+class FindTextRequest(RegionFields):
+    text: str = Field(min_length=1, max_length=500)
     exact: bool = False
     occurrence: Optional[int] = Field(default=None, ge=1, le=100)
+
+
+class DetectRequest(RegionFields):
+    text: str = Field(min_length=1, max_length=500)
+    exact: bool = False
+    occurrence: Optional[int] = Field(default=None, ge=1, le=100)
+    layers: Optional[list[str]] = None
+    window_title: Optional[str] = Field(default=None, max_length=500)
+
+
+class ScreenHashRequest(RegionFields):
+    quality: int = Field(default=45, ge=10, le=95)
+
+
+class ScreenWaitRequest(RegionFields):
+    previous_hash: str = Field(default="", max_length=128)
+    timeout_ms: int = Field(default=10000, ge=0, le=120000)
+    poll_ms: int = Field(default=250, ge=50, le=5000)
 
 
 BLOCKED_SHELL = (
@@ -1427,6 +1552,7 @@ def status(auth: dict = Depends(require_capability("status"))):
         "role": auth.get("role"),
         "permission_mode": PERMISSION_STORE.mode(),
         "pending_approvals": len(TASK_STORE.pending_approvals()),
+        "detection_layers": list(detection.LAYERS),
         "tasks": TASK_STORE.live_status(),
         "warning": warning,
     }
@@ -1709,6 +1835,7 @@ def keyboard(req: KeyboardRequest, session: dict = Depends(require_session_scope
 BATCH_ACTION_TYPES = {
     "mouse", "keyboard", "text", "keys", "wait_ms", "wait_ui",
     "click_element", "set_value", "invoke_element", "drag_path",
+    "click_text", "find_text", "click_smart", "find_smart",
 }
 
 
@@ -1812,6 +1939,26 @@ def _execute_one_action(action: dict) -> dict:
         )
     if kind == "invoke_element":
         return ui_automation.invoke_element(_ui_query_from_action(action))
+    if kind in {"find_text", "click_text"}:
+        req = FindTextRequest(
+            text=str(action.get("text") or action.get("name") or ""),
+            region=action_region(action), exact=bool(action.get("exact")),
+            occurrence=action.get("occurrence"))
+        result = _ocr_find(req)
+        if kind == "find_text":
+            return result
+        return _click_detection(result)
+    if kind in {"find_smart", "click_smart"}:
+        req = DetectRequest(
+            text=str(action.get("text") or action.get("name") or ""),
+            region=action_region(action), exact=bool(action.get("exact")),
+            occurrence=action.get("occurrence"),
+            layers=action.get("layers"),
+            window_title=action.get("window_title"))
+        result = _detect_find(req)
+        if kind == "find_smart":
+            return result
+        return _click_detection(result)
     raise ValueError(kind)  # pragma: no cover - validated above
 
 
@@ -1950,15 +2097,172 @@ def ui_wait(req: UiWaitRequest, session: dict = Depends(require_session_scope("g
         raise HTTPException(status_code=501, detail=str(exc))
 
 
+def _ocr_find(req: FindTextRequest) -> dict:
+    """OCR wilayah layar lalu cari teks. Kandidat ganda tidak ditebak."""
+    try:
+        image, meta = capture_image_region(req.resolved_region())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc))
+    try:
+        # Layar besar dibagi tile bila perlu, kata pendek
+        # diperbesar, varian kontras/invert jadi cadangan.
+        parsed, ocr_info = ocr_windows.recognize_screen_image(
+            image, offset_x=meta["x"], offset_y=meta["y"],
+            query=req.text, exact=req.exact)
+    except ocr_windows.OcrUnavailable as exc:
+        raise HTTPException(status_code=501, detail=str(exc))
+    candidates = ocr_windows.find_text(parsed, req.text, exact=req.exact)
+    result = {
+        "ok": bool(candidates), "path": "ocr", "source": "ocr",
+        "query": req.text, "region": meta, "scale": ocr_info["scale"],
+        "ocr_attempts": ocr_info["attempts"], "tiles": ocr_info["tiles"],
+        "language": parsed.get("language"),
+        "candidates": candidates, "count": len(candidates),
+        "text_preview": (parsed.get("text") or "")[:1000],
+    }
+    if candidates:
+        try:
+            chosen = ocr_windows.choose_candidate(candidates, req.occurrence)
+        except ocr_windows.AmbiguousText as exc:
+            result["ambiguous"] = True
+            result["error"] = str(exc)
+        except LookupError as exc:
+            result["ok"] = False
+            result["error"] = str(exc)
+        else:
+            result["match"] = chosen
+            result["center"] = chosen["center"]
+    return result
+
+
+def _detect_find(req: DetectRequest) -> dict:
+    """Lapisan berurutan: CDP, UI tree, OCR, screenshot manual."""
+    def cdp_provider():
+        result = browser_cdp.cdp_elements(req.text, exact=req.exact)
+        return {"active": result.get("active"), "matches": result.get("elements") or [],
+                "hint": result.get("hint") or ""}
+
+    def ui_provider():
+        query = {"name": req.text, "exact": req.exact,
+                 "window_title": req.window_title or ""}
+        result = ui_automation.find_elements(query, max_depth=12, max_elements=2000)
+        return {"matches": result.get("matches") or [],
+                "hint": "source=%s" % result.get("source")}
+
+    def ocr_provider():
+        result = _ocr_find(FindTextRequest(
+            text=req.text, region=req.resolved_region(), exact=req.exact))
+        return {"matches": result.get("candidates") or []}
+
+    return detection.layered_find(
+        req.text, exact=req.exact, occurrence=req.occurrence,
+        layers=req.layers, cdp_provider=cdp_provider,
+        ui_provider=ui_provider, ocr_provider=ocr_provider)
+
+
+def _click_detection(result: dict) -> dict:
+    if result.get("ambiguous"):
+        raise HTTPException(status_code=409, detail={
+            "ok": False, "error": "ambiguous", "path": result.get("path"),
+            "candidates": result.get("candidates") or [],
+            "message": result.get("error")})
+    center = result.get("center") or (result.get("match") or {}).get("center")
+    if not result.get("ok") or not center:
+        raise HTTPException(status_code=404, detail={
+            "ok": False, "error": "not_found", "path": result.get("path"),
+            "attempts": result.get("attempts") or [],
+            "candidates": result.get("candidates") or [],
+            "message": result.get("error") or "Tidak ditemukan."})
+    mouse = do_mouse(MouseRequest(x=int(center["x"]), y=int(center["y"]), click="left"))
+    return {"ok": True, "path": result.get("path"),
+            "attempts": result.get("attempts") or [],
+            "match": result.get("match"), "center": center, "mouse": mouse}
+
+
+@app.get("/ocr/status")
+def ocr_status(session: dict = Depends(require_session_scope("gui"))):
+    return {"ok": True, **ocr_windows.ocr_status()}
+
+
 @app.post("/ui/find-text")
 def ui_find_text(req: FindTextRequest, session: dict = Depends(require_session_scope("gui"))):
-    # OCR lokal belum ada di bundle v1.9.1. Jawab jujur, jangan menebak.
-    raise HTTPException(status_code=501, detail=OCR_NOT_AVAILABLE)
+    result = _ocr_find(req)
+    audit("ui.find_text", session["agent"], session["task"], session["source"],
+          "path=ocr count=%d" % result["count"],
+          result="ok" if result["ok"] else "not_found")
+    return result
 
 
 @app.post("/ui/click-text")
 def ui_click_text(req: FindTextRequest, session: dict = Depends(require_session_scope("gui"))):
-    raise HTTPException(status_code=501, detail=OCR_NOT_AVAILABLE)
+    _enforce_session({"type": "ui.click_text"}, session)
+    result = _click_detection(_ocr_find(req))
+    audit("ui.click_text", session["agent"], session["task"], session["source"],
+          "path=ocr x=%d y=%d" % (result["center"]["x"], result["center"]["y"]))
+    return result
+
+
+@app.post("/detect/find")
+def detect_find(req: DetectRequest, session: dict = Depends(require_session_scope("gui"))):
+    result = _detect_find(req)
+    audit("detect.find", session["agent"], session["task"], session["source"],
+          "path=%s ok=%s" % (result.get("path"), result.get("ok")),
+          result="ok" if result.get("ok") else "not_found")
+    return result
+
+
+@app.post("/detect/click")
+def detect_click(req: DetectRequest, session: dict = Depends(require_session_scope("gui"))):
+    _enforce_session({"type": "detect.click"}, session)
+    result = _click_detection(_detect_find(req))
+    audit("detect.click", session["agent"], session["task"], session["source"],
+          "path=%s x=%d y=%d" % (result.get("path"),
+                                 result["center"]["x"], result["center"]["y"]))
+    return result
+
+
+@app.get("/browser/cdp")
+def browser_cdp_status(session: dict = Depends(require_session_scope("gui"))):
+    return {"ok": True, **browser_cdp.detect_cdp()}
+
+
+@app.post("/browser/elements")
+def browser_elements(req: FindTextRequest,
+                     session: dict = Depends(require_session_scope("gui"))):
+    result = browser_cdp.cdp_elements(req.text, exact=req.exact)
+    audit("browser.elements", session["agent"], session["task"], session["source"],
+          "active=%s count=%d" % (result.get("active"), result.get("count") or 0))
+    return result
+
+
+@app.post("/screen/hash")
+def screen_hash(req: ScreenHashRequest,
+                session: dict = Depends(require_session_scope("gui"))):
+    try:
+        return region_hash(req.resolved_region(), quality=req.quality)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc))
+
+
+@app.post("/screen/wait-change")
+def screen_wait_change(req: ScreenWaitRequest,
+                       session: dict = Depends(require_session_scope("gui"))):
+    try:
+        result = wait_region_change(
+            req.resolved_region(), previous_hash=req.previous_hash,
+            timeout_ms=req.timeout_ms, poll_ms=req.poll_ms)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc))
+    audit("screen.wait_change", session["agent"], session["task"],
+          session["source"], "changed=%s attempts=%d"
+          % (result.get("changed"), result.get("attempts") or 0))
+    return result
 
 
 @app.post("/shell")

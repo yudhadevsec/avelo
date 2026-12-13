@@ -1,29 +1,44 @@
-# Build runtime
+# Build Runtime
 
-Paket rilis berisi folder `runtime/`.
-Isinya Python 3.12.8 Windows x86-64 dan dependency dari `requirements.txt`.
-Pengguna tidak perlu install Python.
+The release package contains a `runtime/` folder.
+It holds Python 3.12.8 for Windows x86-64 and the dependencies
+from `requirements.txt`.
+Users do not need to install Python.
 
-Folder `runtime/` tidak disimpan di Git.
-Ukurannya besar dan isinya biner.
+The `runtime/` folder is not stored in Git.
+It is large and contains binaries.
 
-## Cara build
+## How to Build
 
-1. Ambil MSI resmi Python 3.12.8 dari python.org: `core`, `exe`, `lib`, `tcltk`.
-2. Ekstrak MSI menjadi satu folder `runtime/`.
-3. Masukkan dependency wheel ke `runtime/Lib/site-packages`.
-4. Letakkan `runtime/` di samping `Start.bat`.
-5. Zip folder CLI sebagai paket rilis.
+1. Take the official Python 3.12.8 MSI files from python.org:
+   `core`, `exe`, `lib`, and `tcltk`.
+2. Extract the MSI files into one `runtime/` folder.
+3. Put the dependency wheels in `runtime/Lib/site-packages`.
+4. Place `runtime/` next to `Start.bat`.
+5. Zip the CLI folder as the release package, named
+   `Avelo-v<version>.zip`, for example `Avelo-v1.9.2.zip`.
 
-## Cek paket
+## Package Contents
 
-Sebelum rilis, pastikan:
+The zip contains the menu, agent, MCP adapter, client helper,
+assets, and documents: `README.md`, `README.id.md`, `API.md`,
+`CHANGELOG.md`, `SECURITY.md`, `BUILD-RUNTIME.md`,
+the release notes, and `LICENSE`.
 
-- `runtime/python.exe` dan `runtime/pythonw.exe` ada.
-- Dependency di `requirements.txt` bisa diimpor.
-- `Start.bat` membuka menu.
-- Start menghasilkan status `RUNNING` dan `Admin: ya`.
-- Stop dan Keluar benar-benar menghentikan agent.
+## Package Check
 
-Jangan masukkan `runtime/`, `dist/`, token, config, pairing, state, pid,
-atau log ke Git.
+Before release, make sure:
+
+- `runtime/python.exe` and `runtime/pythonw.exe` exist
+- The dependencies in `requirements.txt` can be imported
+- `Start.bat` opens the menu
+- Start gives `RUNNING` status and `Admin: Yes`
+- Guide shows Ready to set when every check passes
+- The language choice switches between English and Indonesia
+- Pairing shows the code and countdown timer in a clear table
+- Stop and Exit really stop the agent, and the folder can be deleted
+- The zip contains no token, config, pairing data, state, PID,
+  permission file, language file, menu mode file, or log
+
+Never put `runtime/`, `dist/`, a token, config, pairing data, state,
+a PID file, or a log into Git.

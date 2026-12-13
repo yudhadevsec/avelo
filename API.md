@@ -1,147 +1,148 @@
-# API Avelo
+# Avelo API
 
-HTTP API biasa. Tidak terikat layanan tertentu.
-Agent lain, script, dan aplikasi bisa memakainya.
-Client MCP bisa memakai `avelo_mcp.py`, lihat bagian MCP adapter.
+Plain HTTP API. Not tied to any specific service.
+Other agents, scripts, and applications can use it.
+MCP clients can use `avelo_mcp.py`. See the MCP Adapter section.
 
-Syarat:
+Requirements:
 
-- Berada di tailnet yang sama.
-- Punya token hasil pairing atau token master yang sah.
-- Mengirim nama agent dan tugas di header.
+- On the same tailnet
+- A valid pairing token or master token
+- Agent name and task sent in the headers
 
-## Alamat
+## Address
 
 ```text
 http://<tailscale-ip>:8765
 ```
 
-Contoh di dokumen ini memakai `100.x.x.x`.
-Ganti dengan alamat Tailscale laptop tujuan.
+Examples in this document use `100.x.x.x`.
+Replace it with the Tailscale address of the target laptop.
 
-## Header
+## Headers
 
 ```text
 Authorization: Bearer <token>
-X-Agent-Name: NamaAgent
-X-Agent-Task: Tugas yang sedang dikerjakan
+X-Agent-Name: AgentName
+X-Agent-Task: Task being worked on
 ```
 
-Token tidak boleh ditulis di repo, log, atau chat umum.
+Never write a token in a repo, a log, or a public chat.
 
 ## Pairing
 
-Pemilik laptop memilih `4. Pairing` di menu.
-Kode berlaku 5 menit dan hanya bisa dipakai sekali.
+The laptop owner chooses `4. Pairing` in the menu and picks an
+Access Level: Full Access, Control, View Only, or Log Only.
+The code is valid for 5 minutes and can be used once.
 
-Tukar kode menjadi token client:
+Exchange the code for a client token:
 
 ```bash
 curl -X POST http://100.x.x.x:8765/pair/redeem \
   -H "Content-Type: application/json" \
-  -d '{"code":"ABCD-EFGH","client_name":"NamaAgent"}'
+  -d '{"code":"ABCD-EFGH","client_name":"AgentName"}'
 ```
 
-Respons berisi `token`.
-Simpan token itu di tempat aman.
-Token client tidak bisa membuat kode pairing baru.
+The response contains `token`.
+Store that token in a safe place.
+A client token cannot create a new pairing code.
 
 ## Session
 
-Satu laptop hanya bisa dikendalikan satu agent dalam satu waktu.
+Only one agent can control a laptop at a time.
 
-Claim session sebelum mengubah laptop:
+Claim the session before changing the laptop:
 
 ```bash
 curl -X POST http://100.x.x.x:8765/session/claim \
   -H "Authorization: Bearer <token>" \
-  -H "X-Agent-Name: NamaAgent" \
-  -H "X-Agent-Task: Cek lab" \
+  -H "X-Agent-Name: AgentName" \
+  -H "X-Agent-Task: Check the lab" \
   -H "Content-Type: application/json" \
-  -d '{"agent":"NamaAgent","task":"Cek lab"}'
+  -d '{"agent":"AgentName","task":"Check the lab"}'
 ```
 
-Bila laptop sedang dipakai agent lain, responsnya `409`.
-Tunggu session selesai. Jangan memaksa.
+If another agent is using the laptop, the response is `409`.
+Wait for the session to finish. Do not force it.
 
-Kirim heartbeat untuk tugas yang lama:
+Send a heartbeat for long tasks:
 
 ```json
-{"agent":"NamaAgent"}
+{"agent":"AgentName"}
 ```
 
 Endpoint: `POST /session/heartbeat`
 
-Lepas session setelah selesai:
+Release the session when done:
 
 ```json
-{"agent":"NamaAgent","reason":"Tugas selesai"}
+{"agent":"AgentName","reason":"Task done"}
 ```
 
 Endpoint: `POST /session/release`
 
-Session lepas otomatis setelah 10 menit tidak aktif.
+The session is released automatically after 10 minutes without activity.
 
-## Endpoint baca
+## Read Endpoints
 
-Endpoint ini butuh token, tetapi tidak butuh session.
+These endpoints need a token, but no session.
 
-| Method | Endpoint | Isi |
+| Method | Endpoint | Returns |
 |---|---|---|
-| GET | `/health` | Versi, hostname, admin, uptime |
-| GET | `/status` | Status agent, layar, alamat, session |
-| GET | `/inventory` | OS, CPU, RAM, disk, service, proses VM |
-| GET | `/processes?limit=100` | Daftar proses |
-| GET | `/services?limit=100` | Daftar service |
-| GET | `/screenshot?quality=70` | Screenshot JPEG, bisa wilayah |
-| GET | `/sessions` | Session aktif dan riwayat singkat |
-| GET | `/update-check` | Cek versi lokal |
-| GET | `/files?path=<path>` | Isi folder yang diizinkan |
-| GET | `/files/download?path=<path>` | Unduh file |
-| POST | `/network/diagnose` | Cek IP, DNS, ping, dan TCP |
+| GET | `/health` | Version, hostname, admin, uptime |
+| GET | `/status` | Agent status, screen, address, session |
+| GET | `/inventory` | OS, CPU, RAM, disk, services, VM processes |
+| GET | `/processes?limit=100` | Process list |
+| GET | `/services?limit=100` | Service list |
+| GET | `/screenshot?quality=70` | JPEG screenshot, region supported |
+| GET | `/sessions` | Active session and short history |
+| GET | `/update-check` | Local version check |
+| GET | `/files?path=<path>` | Contents of an allowed folder |
+| GET | `/files/download?path=<path>` | Download a file |
+| POST | `/network/diagnose` | IP, DNS, ping, and TCP check |
 
-Contoh cek jaringan:
+Network check example:
 
 ```json
 {"target":"192.168.80.10","port":53}
 ```
 
-`target` dan `port` boleh dikosongkan.
-Tanpa target, respons hanya berisi info jaringan laptop.
+`target` and `port` may be omitted.
+Without a target, the response only contains the laptop network info.
 
-Folder file bawaan: Documents, Downloads, dan Desktop.
-Path di luar folder yang diizinkan ditolak.
+Default file folders: Documents, Downloads, and Desktop.
+Paths outside the allowed folders are refused.
 
-## Endpoint kontrol
+## Control Endpoints
 
-Endpoint ini butuh token dan session aktif.
+These endpoints need a token and an active session.
 
-| Method | Endpoint | Isi |
+| Method | Endpoint | Does |
 |---|---|---|
-| POST | `/mouse` | Gerak, klik, scroll, drag |
-| POST | `/keyboard` | Ketik teks atau tombol |
-| POST | `/shell` | Jalankan PowerShell |
-| POST | `/apps/launch` | Buka aplikasi |
-| POST | `/processes/kill` | Hentikan proses |
-| POST | `/services/control` | Start, stop, restart service |
-| POST | `/files/upload?path=<folder>` | Unggah file, maks 50 MB |
-| POST | `/agent/stop` | Hentikan agent |
+| POST | `/mouse` | Move, click, scroll, drag |
+| POST | `/keyboard` | Type text or press keys |
+| POST | `/shell` | Run PowerShell |
+| POST | `/apps/launch` | Open an application |
+| POST | `/processes/kill` | Stop a process |
+| POST | `/services/control` | Start, stop, restart a service |
+| POST | `/files/upload?path=<folder>` | Upload a file, max 50 MB |
+| POST | `/agent/stop` | Stop the agent |
 
 ### Mouse
 
-Gerak saja:
+Move only:
 
 ```json
 {"x":960,"y":540}
 ```
 
-Klik kiri:
+Left click:
 
 ```json
 {"x":960,"y":540,"click":"left"}
 ```
 
-Nilai `click`: `left`, `right`, `middle`, atau `double`.
+`click` values: `left`, `right`, `middle`, or `double`.
 
 Scroll:
 
@@ -149,7 +150,7 @@ Scroll:
 {"scroll":-3}
 ```
 
-Drag dari titik awal ke titik akhir:
+Drag from a start point to an end point:
 
 ```json
 {"x":400,"y":300,"drag_x":800,"drag_y":300}
@@ -157,29 +158,29 @@ Drag dari titik awal ke titik akhir:
 
 ### Keyboard
 
-Ketik teks:
+Type text:
 
 ```json
 {"text":"File Explorer"}
 ```
 
-Tekan tombol:
+Press a key:
 
 ```json
 {"keys":["enter"]}
 ```
 
-Kombinasi tombol:
+Key combination:
 
 ```json
 {"keys":["ctrl","s"]}
 ```
 
-Tombol khusus yang didukung:
+Supported special keys:
 `enter`, `tab`, `esc`, `escape`, `space`, `backspace`, `delete`,
 `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`,
-`insert`, `f1` sampai `f12`, `ctrl`, `alt`, `shift`, dan `win`.
-Satu huruf atau angka juga bisa dipakai, misalnya `a` atau `1`.
+`insert`, `f1` to `f12`, `ctrl`, `alt`, `shift`, and `win`.
+A single letter or digit also works, for example `a` or `1`.
 
 ### Shell
 
@@ -187,46 +188,46 @@ Satu huruf atau angka juga bisa dipakai, misalnya `a` atau `1`.
 {"command":"Get-ComputerInfo | Select-Object CsName,OsName","timeout":30}
 ```
 
-`timeout` dalam detik, dari 1 sampai 300.
-Output dibatasi 20.000 karakter.
-Beberapa perintah rusak yang jelas diblokir, tetapi shell tetap full control.
-Pakai hanya untuk tugas yang disetujui pemilik laptop.
+`timeout` is in seconds, from 1 to 300.
+Output is limited to 20,000 characters.
+Some clearly destructive commands are blocked, but the shell is
+still full control. Use it only for tasks the laptop owner approved.
 
-### Aplikasi, proses, dan service
+### Applications, Processes, and Services
 
-Buka aplikasi:
+Open an application:
 
 ```json
 {"name":"notepad.exe","args":""}
 ```
 
-Hentikan proses:
+Stop a process:
 
 ```json
 {"pid":1234}
 ```
 
-Kontrol service:
+Control a service:
 
 ```json
 {"name":"Spooler","action":"restart"}
 ```
 
-Nilai `action`: `start`, `stop`, atau `restart`.
+`action` values: `start`, `stop`, or `restart`.
 
-### Upload file
+### File Upload
 
 ```bash
-curl -X POST "http://100.x.x.x:8765/files/upload?path=C:/Users/Nama/Downloads" \
+curl -X POST "http://100.x.x.x:8765/files/upload?path=C:/Users/Name/Downloads" \
   -H "Authorization: Bearer <token>" \
-  -H "X-Agent-Name: NamaAgent" \
-  -H "X-Agent-Task: Unggah file lab" \
-  -F "file=@contoh.txt"
+  -H "X-Agent-Name: AgentName" \
+  -H "X-Agent-Task: Upload a lab file" \
+  -F "file=@example.txt"
 ```
 
-Folder tujuan harus ada di folder yang diizinkan.
+The destination folder must be inside an allowed folder.
 
-## Contoh Python
+## Python Example
 
 ```python
 import requests
@@ -234,8 +235,8 @@ import requests
 base = "http://100.x.x.x:8765"
 headers = {
     "Authorization": "Bearer <token>",
-    "X-Agent-Name": "NamaAgent",
-    "X-Agent-Task": "Cek status laptop",
+    "X-Agent-Name": "AgentName",
+    "X-Agent-Task": "Check laptop status",
 }
 
 status = requests.get(base + "/status", headers=headers, timeout=10)
@@ -243,24 +244,28 @@ status.raise_for_status()
 print(status.json()["hostname"], status.json()["is_admin"])
 ```
 
-Untuk kontrol, claim session dulu, lakukan aksi, lalu release.
+For control, claim the session first, do the actions, then release.
 
 ## v1.7.0
 
-### Live view WebSocket
+### Live View WebSocket
 
 ```text
-ws://100.x.x.x:8765/live?fps=8&quality=55&agent=NamaAgent
+ws://100.x.x.x:8765/live?fps=8&quality=55&agent=AgentName
 ```
 
-- `fps`: 1 sampai 15, bawaan 8.
-- `quality`: 10 sampai 95, bawaan 55.
-- Token dari header `Authorization: Bearer <token>` atau query `token` untuk kompatibilitas.
-- Live view hanya jalan bila token valid dan session aktif milik agent yang sama.
-- Server kirim JSON `hello`, lalu pasangan JSON `frame_meta` dan binary JPEG.
-- Frame hanya dikirim saat hash layar berubah. JSON `heartbeat` dikirim tiap 5 detik.
-- Client boleh kirim `{"type":"ping"}`, `{"type":"mouse",...}`,
-  `{"type":"keyboard",...}`, atau batch di bawah.
+- `fps`: 1 to 15, default 8
+- `quality`: 10 to 95, default 55
+- Token from the `Authorization: Bearer <token>` header,
+  or the `token` query parameter for compatibility
+- Live view only runs with a valid token and an active session
+  owned by the same agent
+- The server sends a JSON `hello`, then pairs of JSON `frame_meta`
+  and binary JPEG
+- A frame is only sent when the screen hash changes.
+  A JSON `heartbeat` is sent every 5 seconds
+- The client may send `{"type":"ping"}`, `{"type":"mouse",...}`,
+  `{"type":"keyboard",...}`, or the batch below
 
 ```json
 {"type":"batch","stop_on_error":true,"actions":[
@@ -269,9 +274,9 @@ ws://100.x.x.x:8765/live?fps=8&quality=55&agent=NamaAgent
 ]}
 ```
 
-### Batch action
+### Batch Actions
 
-Endpoint: `POST /actions/batch`. Butuh token dan session aktif.
+Endpoint: `POST /actions/batch`. Needs a token and an active session.
 
 ```json
 {
@@ -286,37 +291,37 @@ Endpoint: `POST /actions/batch`. Butuh token dan session aktif.
 }
 ```
 
-Tipe aksi: `mouse`, `drag_path`, `keyboard`, `text`, `keys`, `wait_ms`,
+Action types: `mouse`, `drag_path`, `keyboard`, `text`, `keys`, `wait_ms`,
 `wait_ui`, `click_element`, `set_value`, `invoke_element`.
-Hasil berisi status tiap aksi. Audit hanya mencatat jumlah dan tipe aksi,
-bukan isi teks yang diketik.
+The result contains the status of each action. The audit log only
+records the count and type of actions, not the typed text.
 
-### Accessibility tree
+### Accessibility Tree
 
-Semua endpoint UI butuh token dan session aktif.
+All UI endpoints need a token and an active session.
 
-| Method | Endpoint | Isi |
+| Method | Endpoint | Does |
 |---|---|---|
-| GET | `/ui/tree?max_depth=6&max_elements=500&window_title=` | Tree elemen UI |
-| POST | `/ui/find` | Cari elemen by name, automation_id, role, class, window |
-| POST | `/ui/click` | Klik elemen hasil find, koordinat dihitung internal agent |
-| POST | `/ui/set-value` | Isi value elemen, misalnya field teks |
-| POST | `/ui/invoke` | Invoke tombol atau elemen yang mendukung InvokePattern |
-| POST | `/ui/wait` | Tunggu window, elemen, atau layar stabil |
+| GET | `/ui/tree?max_depth=6&max_elements=500&window_title=` | UI element tree |
+| POST | `/ui/find` | Find an element by name, automation_id, role, class, window |
+| POST | `/ui/click` | Click a found element. Coordinates are computed in the agent |
+| POST | `/ui/set-value` | Set an element value, for example a text field |
+| POST | `/ui/invoke` | Invoke a button or element that supports InvokePattern |
+| POST | `/ui/wait` | Wait for a window, an element, or a stable screen |
 
-Contoh cari dan klik tombol:
+Find and click a button example:
 
 ```json
 {"name_contains":"Apply","window_title":"Virtual Network Editor"}
 ```
 
-Contoh set value:
+Set value example:
 
 ```json
 {"name_contains":"Subnet mask","value":"255.255.255.224"}
 ```
 
-Contoh tunggu UI:
+Wait for UI examples:
 
 ```json
 {"window_title_contains":"Virtual Network Editor","timeout_ms":10000}
@@ -330,150 +335,272 @@ Contoh tunggu UI:
 {"screen_stable_ms":500,"timeout_ms":10000}
 ```
 
-Element berisi `id`, `name`, `role`, `class_name`, `automation_id`, `rect`,
-`center`, `enabled`, `visible`, `value`, `depth`, dan `window_title`.
-Value password tidak dikembalikan.
+An element contains `id`, `name`, `role`, `class_name`, `automation_id`,
+`rect`, `center`, `enabled`, `visible`, `value`, `depth`, and
+`window_title`. Password values are never returned.
 
-Jalur utama memakai Windows UI Automation bawaan Windows.
-Bila UIA gagal atau tree kosong, agent memakai fallback Win32
-`EnumWindows` dan `EnumChildWindows`. Fallback hanya melihat control HWND
-klasik. Aplikasi XAML, Electron, dan canvas bisa tidak terlihat lengkap;
-untuk itu screenshot dan koordinat tetap jadi fallback terakhir.
+The main path uses built in Windows UI Automation.
+If UIA fails or the tree is empty, the agent falls back to Win32
+`EnumWindows` and `EnumChildWindows`. The fallback only sees classic
+HWND controls. XAML, Electron, and canvas applications may not be
+fully visible. For those, screenshot and coordinates remain the last path.
 
-### Client helper Python
+### Python Client Helper
 
-File `connor_client.py` menyediakan `connect`, `claim`, `screenshot`,
+`connor_client.py` provides `connect`, `claim`, `screenshot`,
 `live_frames`, `batch`, `ui_tree`, `find`, `click_element`, `set_value`,
-`invoke_element`, dan `wait_ui`. Token dibaca dari argumen atau environment
-`AVELO_TOKEN`. `AGENT_REMOTE_TOKEN` tetap diterima.
+`invoke_element`, and `wait_ui`. The token is read from an argument
+or the `AVELO_TOKEN` environment variable.
+`AGENT_REMOTE_TOKEN` is still accepted.
 
-## Baru di v1.9.1
+## New in v1.9.2
 
-### RBAC
+Theme: precision and adaptation. Detection layers in order:
+browser CDP, UI tree, OCR text, region screenshot.
+Every result reports the path used in the `path` field
+and the attempts per layer in `attempts`.
 
-Token client punya `role` dan `scope`.
-Pairing menentukan role:
+### OCR Text Click
+
+The engine is built in Windows.Media.Ocr on Windows 10 and 11,
+accessed through PowerShell and WinRT.
+Offline, with no separate installer and no model download.
+The OCR language follows the Windows user profile language.
+If that language is not installed, the endpoint answers `501`
+with a clear reason. The agent does not guess a text position.
+
+Windows OCR gives no confidence score per word.
+The `confidence` field is always `null`.
+
+```text
+GET  /ocr/status
+POST /ui/find-text   {"text":"Save","region":{...},"exact":false}
+POST /ui/click-text  {"text":"Save","occurrence":1}
+```
+
+`region` is optional: `x`, `y`, `width`, `height`.
+The flat form `{"x":0,"y":0,"width":640,"height":360}`
+is also accepted, with the same result.
+Small regions are enlarged 2x before OCR, short words up to 3x.
+A large screen is split into overlapping tiles when single image OCR
+fails or a short word is not found. An error in one tile does not fail
+the other tiles. If the result is still empty, a contrast variant and
+then an inverted variant are tried.
+Line and word candidates in the same place are merged, not treated
+as ambiguity. Control characters from dense page OCR output are
+cleaned before parsing, and a tile that fails to parse does not fail
+the other tiles. The response carries `ocr_attempts` and `tiles`.
+Candidates carry `score`, `standalone`, and `embedded`.
+A standalone word, for example the Video tab, wins over a word inside
+a longer phrase, for example Video singkat.
+If the standalone element is not read yet, the top tab region is
+searched again with upscale. A single word query that only appears
+inside a phrase is not clicked without `occurrence`.
+Returned coordinates are always real screen coordinates.
+
+The find response contains `candidates`, `count`, `region`, and `language`.
+Duplicate candidates without `occurrence` are not clicked.
+Click answers `409` with the candidate list.
+Choose `occurrence` or narrow the region.
+
+### Layered Detection
+
+```text
+POST /detect/find   {"text":"Save","layers":["cdp","ui_tree","ocr"]}
+POST /detect/click  {"text":"Save","window_title":"Chrome"}
+```
+
+Default order: `cdp`, `ui_tree`, `ocr`, `screenshot`.
+The screenshot layer is the manual last path:
+take a region screenshot, then click coordinates.
+Duplicate candidates stop at that layer and are reported.
+
+New batch actions: `find_text`, `click_text`,
+`find_smart`, `click_smart`.
+
+### Browser CDP
+
+```text
+GET  /browser/cdp
+POST /browser/elements  {"text":"Save","exact":false}
+```
+
+Detects Chrome and Edge with remote debugging on localhost ports
+9222, 9223, 9229, and 9515.
+Reads the tab list and page elements through CDP.
+Localhost only. Avelo opens no public port
+and does not change how the user opens the browser.
+
+If CDP is not active, the response is `active:false` with a `hint`:
+close the browser, then reopen it with
+`--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1`.
+Never expose the CDP port to a network.
+
+Clicks still go through the agent mouse, not CDP,
+so audit and approval stay the same.
+
+### Region Hash and Wait for Change
+
+```text
+POST /screen/hash         {"region":{"x":0,"y":0,"width":640,"height":360}}
+POST /screen/wait-change  {"region":{...},"previous_hash":"...",
+                           "timeout_ms":10000,"poll_ms":250}
+```
+
+Region hash for verification without repeated full screenshots.
+The region may be nested as above or flat:
+`{"x":0,"y":0,"width":640,"height":360}`.
+Wait change answers `changed`, `attempts`, and the old and new hash.
+
+### Guide and Terminal Planet Animation
+
+Menu item `5. Guide` and the CLI `agentctl guide` check:
+administrator rights, Tailscale, address and port, the running agent,
+firewall, pairing, Access Level, Permission Type, OCR readiness,
+and UI tree readiness.
+When every check passes, Guide shows Ready to set.
+Checks that do not pass yet show their fix.
+
+The terminal planet animation from the logo GIF plays briefly,
+one short loop, in the menu header. Any key skips the splash.
+Disable it with `AVELO_NO_ANIMATION=1`.
+
+### Interface Language
+
+The menu language is English or Indonesia, chosen in the menu under
+Language / Bahasa and saved locally in `language.txt`.
+`AVELO_LANGUAGE=en` or `AVELO_LANGUAGE=id` overrides the saved choice.
+This is a local menu setting. It does not change the API.
+
+## New in v1.9.1
+
+### Access Level and Roles
+
+A client token has a `role` and a `scope`.
+Pairing sets the role. In the menu this is the Access Level:
+Full Access is `owner`, Control is `operator`,
+View Only is `viewer`, and Log Only is `auditor`.
 
 ```json
 {"minutes":5,"role":"viewer"}
 ```
 
-Role dan kemampuan:
+Roles and what they may do:
 
-| Role | Boleh |
-|---|---|
-| `viewer` | Status dan screenshot saja |
-| `auditor` | Status, log audit `GET /audit`, laporan tugas |
-| `operator` | GUI dan shell sesuai scope |
-| `owner` | Penuh, atur izin dan token |
+| Access Level | Role | May do |
+|---|---|---|
+| View Only | `viewer` | Status and screenshot only |
+| Log Only | `auditor` | Status, audit log `GET /audit`, task reports |
+| Control | `operator` | GUI and shell, within scope |
+| Full Access | `owner` | Everything, including permission settings and tokens |
 
-Scope bawaan viewer dan auditor adalah `read`.
-Scope tidak boleh melewati batas role.
-Token lama tanpa role tetap operator full scope.
-Respons pairing dan `/status` membawa `role`.
-`GET /tokens` membawa role tiap client, hanya untuk owner.
+The default scope for viewer and auditor is `read`.
+Scope may not exceed the role limit.
+Older tokens without a role keep operator with full scope.
+The pairing response and `/status` carry `role`.
+`GET /tokens` carries the role of each client, for owner only.
 
-### Mode izin
+### Permission Type
 
-Mode tersimpan lokal di `permissions.json`.
-Bawaan: `balanced`.
+The Permission Type is stored locally in `permissions.json`.
+Default: `balanced`.
 
-| Mode | Hijau | Kuning | Merah |
+| Permission Type | Green | Yellow | Red |
 |---|---|---|---|
-| `strict` | Bebas | Approval | Approval |
-| `balanced` | Bebas | Approval | Diblokir |
-| `free` | Bebas | Bebas dalam scope | Diblokir |
+| Strict (`strict`) | Free | Approval | Approval |
+| Balanced (`balanced`) | Free | Approval | Blocked |
+| Free (`free`) | Free | Free, within scope | Blocked |
 
-Aksi kontrol langsung operator mengikuti mode ini:
-mouse, keyboard, batch, klik UI, shell, launch aplikasi,
-kill proses, kontrol service, upload file, stop agent.
-Owner dengan token master bebas.
+Direct control actions by an operator follow this type:
+mouse, keyboard, batch, UI click, shell, application launch,
+process kill, service control, file upload, and agent stop.
+An owner with the master token is free.
 
-Bila perlu approval, respons `403`:
+When approval is needed, the response is `403`:
 
 ```json
 {"detail":{"error":"approval_required","approval_id":"approval-...",
 "mode":"balanced","role":"operator","action_type":"shell","level":"yellow"}}
 ```
 
-Pemilik memutuskan di menu CMD `9. Approval`.
-Setelah Allow once, coba aksi yang sama sekali lagi.
-Always allow berlaku untuk role dan jenis aksi itu
-selama agent berjalan.
-Always allow forever tersimpan permanen sampai dicabut.
-Di mode strict, always allow tidak tersedia.
+The owner decides in the Permission Requests menu in Advanced Mode.
+After Allow this once, retry the same action once.
+Always allow while Avelo runs applies to that role and action type
+while the agent runs.
+Always allow, also after Avelo restarts, is stored permanently
+until revoked.
+In Strict, Always allow is unavailable.
 
-### Settings dan approval lokal
+### Local Settings and Approval
 
-| Method | Endpoint | Syarat |
+| Method | Endpoint | Requirement |
 |---|---|---|
-| GET | `/settings` | Owner atau token admin |
-| POST | `/settings/mode` | Loopback token master |
-| POST | `/settings/revoke-forever` | Loopback token master |
-| POST | `/settings/clear-session` | Loopback token master |
-| GET | `/approvals/pending` | Loopback token master |
-| POST | `/approvals/{id}/decide-local` | Loopback token master |
-| GET | `/audit?limit=100` | Role auditor atau owner |
+| GET | `/settings` | Owner or admin token |
+| POST | `/settings/mode` | Loopback master token |
+| POST | `/settings/revoke-forever` | Loopback master token |
+| POST | `/settings/clear-session` | Loopback master token |
+| GET | `/approvals/pending` | Loopback master token |
+| POST | `/approvals/{id}/decide-local` | Loopback master token |
+| GET | `/audit?limit=100` | Auditor or owner role |
 
-Ubah mode:
+Change the Permission Type:
 
 ```json
 {"mode":"strict"}
 ```
 
-Cabut satu izin forever:
+Revoke one permanent permission:
 
 ```json
 {"role":"operator","action_type":"shell"}
 ```
 
-Cabut semua: `{"all":true}`.
+Revoke all: `{"all":true}`.
 
-Keputusan approval lokal dari menu CMD:
+Local approval decision from the menu:
 
 ```json
 {"decision":"always_allow_forever","decided_by":"Owner","pin":""}
 ```
 
-Nilai `decision`: `allow_once`, `always_allow`,
+`decision` values: `allow_once`, `always_allow`,
 `always_allow_forever`, `deny`.
-Bentuk lama `approved: true` dan `approved: false`
-tetap diterima di endpoint decide biasa.
-Tidak bisa menyetujui permintaan sendiri.
-Approval kedaluwarsa tetap berlaku.
-Semua keputusan dan perubahan setting masuk audit.
+The older forms `approved: true` and `approved: false`
+are still accepted on the regular decide endpoint.
+No one can approve their own request.
+Approval expiry still applies.
+Every decision and settings change goes to the audit log.
 
-Menu CMD:
+In the current menu, Permission Settings and Permission Requests
+are in Advanced Mode. Permission Requests also appears in Easy Mode
+while a request is waiting.
 
-```text
-8. Settings
-9. Approval
-```
+Permission Settings chooses the Permission Type, shows and revokes
+permanent permissions, clears session permissions, and shows client
+token roles. Permission Requests shows the task, action, requester,
+role, and time left, then the choices Allow this once,
+Always allow while Avelo runs, Always allow also after Avelo
+restarts, and Deny.
 
-Settings memilih mode, melihat dan mencabut izin forever,
-membersihkan izin session, dan melihat role token client.
-Approval menampilkan tugas, aksi, peminta, role, sisa waktu,
-lalu pilihan Allow once, Always allow,
-Always allow forever, Deny.
+## New in v1.9.0
 
-## Baru di v1.9.0
-
-### Screenshot wilayah
+### Region Screenshot
 
 ```text
 GET /screenshot?quality=70&x=0&y=300&width=1280&height=500
 ```
 
-Tanpa `x`, `y`, `width`, `height`: layar penuh, seperti sebelumnya.
-Wilayah dipotong ke batas layar. Wilayah kosong ditolak 400.
-Header respons: `X-Screenshot-X`, `X-Screenshot-Y`,
+Without `x`, `y`, `width`, and `height`: full screen, as before.
+The region is clipped to the screen bounds. An empty region is
+refused with `400`.
+Response headers: `X-Screenshot-X`, `X-Screenshot-Y`,
 `X-Screenshot-Width`, `X-Screenshot-Height`,
 `X-Screen-Width`, `X-Screen-Height`.
-Koordinat layar = koordinat gambar + X dan Y wilayah.
+Screen coordinates equal image coordinates plus the region X and Y.
 
-### Drag bertahap
+### Stepped Drag
 
-Aksi `drag_path` di `POST /actions/batch`:
+The `drag_path` action in `POST /actions/batch`:
 
 ```json
 {"type":"drag_path",
@@ -481,109 +608,110 @@ Aksi `drag_path` di `POST /actions/batch`:
  "duration_ms":900,"hold_start_ms":150,"hold_end_ms":250,"steps":40}
 ```
 
-Titik 2 sampai 12, semua di dalam layar.
-Durasi maks 30000 ms, jeda tahan maks 5000 ms, langkah maks 400.
-Gerakan dibagi rata per ruas. Tombol mouse selalu dilepas,
-termasuk saat error. Hasil berisi titik awal, titik akhir,
-jumlah titik, dan durasi nyata.
+2 to 12 points, all inside the screen.
+Duration max 30000 ms, hold max 5000 ms, steps max 400.
+Movement is split evenly per segment. The mouse button is always
+released, including on error. The result contains the start point,
+end point, point count, and real duration.
 
-### Metrik per aksi
+### Per Action Metrics
 
-Hasil batch membawa `metrics`: total waktu dan ringkasan per jenis
-aksi berisi `count`, `ms`, `retries`, `failed`.
-Aksi boleh membawa `retries` 0 sampai 2.
-Bila batch membawa `task_id`, metrik dicatat ke tugas itu dan
-muncul sebagai tabel di laporan tugas.
-Metrik tidak berisi teks ketikan, isi layar, atau token.
+The batch result carries `metrics`: total time and a summary per
+action type with `count`, `ms`, `retries`, and `failed`.
+An action may carry `retries` from 0 to 2.
+If the batch carries a `task_id`, the metrics are recorded to that
+task and appear as a table in the task report.
+Metrics never contain typed text, screen content, or tokens.
 
-### Item tugas
+### Task Items
 
-Buat tugas dengan daftar item, atau pasang lewat endpoint item:
+Create a task with an item list, or set items through the item endpoints:
 
-| Method | Endpoint | Isi |
+| Method | Endpoint | Does |
 |---|---|---|
-| POST | `/tasks/{id}/items` | Pasang daftar item |
-| POST | `/tasks/{id}/items/{item_id}` | Ubah status item |
-| POST | `/tasks/{id}/metrics` | Catat metrik ke tugas |
+| POST | `/tasks/{id}/items` | Set the item list |
+| POST | `/tasks/{id}/items/{item_id}` | Change an item status |
+| POST | `/tasks/{id}/metrics` | Record metrics to the task |
 
-Status item: `pending`, `running`, `done`, `failed`, `skipped`.
-Item `done` wajib punya `evidence`.
-Detail tugas membawa `items_summary`: sisa item dan item berikutnya.
-Item `done` tidak diulang saat tugas dilanjutkan.
-Tugas tidak bisa `complete` selama masih ada item belum selesai.
+Item status: `pending`, `running`, `done`, `failed`, `skipped`.
+A `done` item must have `evidence`.
+Task detail carries `items_summary`: remaining items and the next item.
+A `done` item is not repeated when the task resumes.
+A task cannot `complete` while any item is unfinished.
 
 ```json
-{"items":[{"id":"q1","label":"Soal 1"},{"id":"q2","label":"Soal 2"}]}
+{"items":[{"id":"q1","label":"Question 1"},{"id":"q2","label":"Question 2"}]}
 ```
 
 ```json
 {"status":"done","evidence":"screenshot-q1.jpg"}
 ```
 
-### Klik teks OCR
+### OCR Text Click
 
-`POST /ui/find-text` dan `POST /ui/click-text` ada, tetapi
-menjawab 501 di v1.9.1. Tidak ada mesin OCR offline tanpa installer
-terpisah di bundle ini. Fitur menunggu mesin OCR offline yang bersih.
-Pakai screenshot wilayah dan klik koordinat, atau klik elemen UI.
+In v1.9.1 this endpoint answered `501`.
+Since v1.9.2, OCR uses Windows.Media.Ocr. See the v1.9.2 section.
+Use a region screenshot and a coordinate click, or a UI element click,
+when OCR is unavailable.
 
-### MCP adapter
+### MCP Adapter
 
-`avelo_mcp.py` adalah server MCP stdio yang membungkus API ini.
+`avelo_mcp.py` is an MCP stdio server that wraps this API.
 Tools: `avelo_status`, `avelo_claim`, `avelo_release`,
-`avelo_screenshot`, `avelo_batch`, `avelo_shell`.
+`avelo_screenshot`, `avelo_batch`, `avelo_find_smart`,
+`avelo_click_smart`, and `avelo_shell`.
 
 ```bash
 AVELO_URL=http://100.x.x.x:8765 AVELO_TOKEN=<token> python avelo_mcp.py
 ```
 
-Token tetap wajib. Session dan scope token tetap berlaku di agent.
-Adapter tidak mencetak token.
+The token is still required. Session and token scope still apply
+in the agent. The adapter never prints the token.
 
 ## v1.8.2
 
-Menu `3. Stop` dan `7. Keluar` menghentikan watchdog dan agent milik
-folder ini, menunggu keduanya mati, lalu memverifikasi tidak ada proses
-helper tersisa. Bila masih ada sisa, menu menyebut role dan PID-nya.
+Menu Stop and Exit stop the watchdog and agent that belong to this
+folder, wait for both to end, then verify no helper process remains.
+If anything remains, the menu names its role and PID.
 
 ## v1.8.1
 
-Perintah `/shell` dan helper Windows lain jalan tanpa jendela console.
-Menu utama pemilik tetap terlihat. Endpoint success menerima
-`{"message": "...", "evidence": "..."}` dan alias `detail` untuk
-`evidence`, selain bentuk `title` dan `evidence`.
+The `/shell` command and other Windows helpers run without a console
+window. The owner menu stays visible. The success endpoint accepts
+`{"message": "...", "evidence": "..."}` and the alias `detail` for
+`evidence`, in addition to the `title` and `evidence` form.
 
-## Fitur v1.8
+## v1.8 Features
 
-### Task queue
+### Task Queue
 
-| Method | Endpoint | Isi |
+| Method | Endpoint | Does |
 |---|---|---|
-| POST | `/tasks` | Buat task baru, status awal `queued` |
-| GET | `/tasks` | Daftar task, bisa filter `?status=running` |
-| GET | `/tasks/live-status` | Task aktif, antrean, hitungan status, heartbeat basi |
-| GET | `/tasks/{id}` | Detail task |
-| POST | `/tasks/{id}/start` | Mulai task |
-| POST | `/tasks/{id}/heartbeat` | Langkah aktif, error, screenshot, timeout step |
-| POST | `/tasks/{id}/success` | Catat keberhasilan dan bukti |
-| POST | `/tasks/{id}/failure` | Catat kegagalan dan penyebab |
-| POST | `/tasks/{id}/checkpoint` | Catat snapshot atau backup sebelum aksi berisiko |
-| POST | `/tasks/{id}/verify` | Kirim hasil verifikasi dan bukti |
-| POST | `/tasks/{id}/complete` | Selesaikan task, wajib verifikasi lulus |
-| POST | `/tasks/{id}/fail` | Tandai task gagal |
-| POST | `/tasks/{id}/stop` | Hentikan task, butuh scope admin |
-| GET | `/tasks/{id}/report` | Laporan task dalam Markdown |
-| POST | `/tasks/watchdog/check` | Jalankan cek watchdog manual, butuh scope admin |
-| GET | `/device-rules` | Aturan perangkat yang dimuat |
+| POST | `/tasks` | Create a task, initial status `queued` |
+| GET | `/tasks` | Task list, filter with `?status=running` |
+| GET | `/tasks/live-status` | Active task, queue, status counts, stale heartbeat |
+| GET | `/tasks/{id}` | Task detail |
+| POST | `/tasks/{id}/start` | Start a task |
+| POST | `/tasks/{id}/heartbeat` | Active step, error, screenshot, step timeout |
+| POST | `/tasks/{id}/success` | Record a success and evidence |
+| POST | `/tasks/{id}/failure` | Record a failure and its cause |
+| POST | `/tasks/{id}/checkpoint` | Record a snapshot or backup before a risky action |
+| POST | `/tasks/{id}/verify` | Send a verification result and evidence |
+| POST | `/tasks/{id}/complete` | Complete a task. Passed verification required |
+| POST | `/tasks/{id}/fail` | Mark a task failed |
+| POST | `/tasks/{id}/stop` | Stop a task. Admin scope required |
+| GET | `/tasks/{id}/report` | Task report in Markdown |
+| POST | `/tasks/watchdog/check` | Run a manual watchdog check. Admin scope required |
+| GET | `/device-rules` | Loaded device rules |
 
-Contoh buat task:
+Create task example:
 
 ```json
 {
-  "goal": "Install Wazuh agent DC",
+  "goal": "Install Wazuh agent on DC",
   "target": "WS1-DC",
   "timeout_seconds": 1800,
-  "completion_condition": "dc-vlan50 Active di Wazuh manager",
+  "completion_condition": "dc-vlan50 Active in Wazuh manager",
   "checkpoint_hook": "snapshot before-wazuh-agent",
   "screenshot_before": "before.jpg"
 }
@@ -595,17 +723,17 @@ Heartbeat:
 {"active_step":"Install MSI","screenshot":"install.jpg","step_timeout_seconds":600}
 ```
 
-Verifikasi:
+Verification:
 
 ```json
 {"passed":true,"evidence":"dc-vlan50 Active","method":"agent_control -l"}
 ```
 
-Tanpa verifikasi lulus dan bukti, `/complete` ditolak.
+Without passed verification and evidence, `/complete` is refused.
 
-### Policy dan approval
+### Policy and Approval
 
-Minta approval untuk aksi kuning:
+Request approval for a yellow action:
 
 ```json
 {
@@ -617,54 +745,57 @@ Minta approval untuk aksi kuning:
 
 Endpoint: `POST /tasks/{id}/approvals`
 
-- Hijau: respons `approval_required: false`.
-- Kuning: task masuk `waiting_approval`.
-- Merah: ditolak `403`.
+- Green: response `approval_required: false`
+- Yellow: the task enters `waiting_approval`
+- Red: refused with `403`
 
-Pemilik mengambil approval token dari laptop ini:
+The owner takes the approval token from this laptop:
 
 ```text
 POST /approvals/{approval_id}/token
-Authorization: Bearer <token master>
+Authorization: Bearer <master token>
 ```
 
-Endpoint ini hanya menerima loopback dan token master.
-Executor tidak menerima approval token dari endpoint request approval.
+This endpoint only accepts loopback and the master token.
+The executor never receives the approval token from the
+approval request endpoint.
 
-Keputusan approval:
+Approval decision:
 
 ```json
 {
-  "approval_token": "<token approval>",
+  "approval_token": "<approval token>",
   "approved": true,
   "decided_by": "Owner",
-  "pin": "<pin bila dipasang>"
+  "pin": "<pin if set>"
 }
 ```
 
 Endpoint: `POST /approvals/{approval_id}/decide`
 
-Nama `decided_by` tidak boleh sama dengan peminta.
-PIN dipasang pemilik dari laptop ini lewat `POST /approval/pin`
-dengan token master. PIN hanya disimpan sebagai hash dengan salt.
+The `decided_by` name may not equal the requester.
+The PIN is set by the owner from this laptop through
+`POST /approval/pin` with the master token.
+The PIN is only stored as a salted hash.
 
-### Scope token dan emergency stop
+### Token Scope and Emergency Stop
 
-Pairing bisa membatasi scope:
+Pairing can limit scope:
 
 ```json
 {"minutes":5,"scopes":["read","gui"]}
 ```
 
-Scope yang dikenal: `read`, `file`, `shell`, `gui`, `admin`.
-Scope `admin` mencakup semua. Pairing lama tanpa scope tetap full scope.
+Known scopes: `read`, `file`, `shell`, `gui`, `admin`.
+The `admin` scope includes all scopes.
+Older pairings without scope keep full scope.
 
-| Method | Endpoint | Isi |
+| Method | Endpoint | Does |
 |---|---|---|
-| GET | `/tokens` | Daftar token client tanpa hash, butuh scope admin |
-| POST | `/tokens/{client_id}/emergency-stop` | Matikan satu token client, butuh scope admin |
+| GET | `/tokens` | Client token list without hashes. Admin scope required |
+| POST | `/tokens/{client_id}/emergency-stop` | Disable one client token. Admin scope required |
 
-### Aturan perangkat
+### Device Rules
 
-Salin `device-rules.example.json` menjadi `device-rules.json`, lalu sesuaikan.
-Aturan dimuat ke task baru dan laporan akhir.
+Copy `device-rules.example.json` to `device-rules.json`, then adjust it.
+Rules are loaded into new tasks and the final report.

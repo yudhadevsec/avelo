@@ -11,7 +11,7 @@ function Test-Admin {
 }
 
 if (-not (Test-Admin)) {
-    Write-Host "Meminta izin administrator. Klik Yes pada UAC."
+    Write-Host "Meminta izin administrator. Klik Yes."
     $args = "-NoProfile -ExecutionPolicy Bypass -File `"$($MyInvocation.MyCommand.Path)`""
     Start-Process powershell.exe -Verb RunAs -ArgumentList $args -WorkingDirectory $Root
     exit 0
@@ -25,4 +25,7 @@ if (-not (Test-Path $Python)) {
 }
 
 Set-Location $Root
+# Unicode untuk logo dan tabel pairing di CMD Windows.
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
+$env:PYTHONIOENCODING = "utf-8"
 & $Python $Menu

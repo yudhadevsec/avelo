@@ -1,4 +1,4 @@
-"""Client helper Avelo v1.9.1.
+"""Client helper Avelo v1.9.2.
 
 Token dibaca dari argumen atau environment AVELO_TOKEN.
 AGENT_REMOTE_TOKEN tetap diterima untuk kompatibilitas.
@@ -96,6 +96,31 @@ class AgentClient:
         kwargs["text"] = text
         return self.request("POST", "/ui/click-text", kwargs)
 
+    def detect_find(self, text: str, **kwargs) -> dict:
+        kwargs["text"] = text
+        return self.request("POST", "/detect/find", kwargs)
+
+    def detect_click(self, text: str, **kwargs) -> dict:
+        kwargs["text"] = text
+        return self.request("POST", "/detect/click", kwargs)
+
+    def browser_cdp(self) -> dict:
+        return self.request("GET", "/browser/cdp")
+
+    def browser_elements(self, text: str = "", **kwargs) -> dict:
+        kwargs["text"] = text or "a"
+        return self.request("POST", "/browser/elements", kwargs)
+
+    def screen_hash(self, region: Optional[dict] = None) -> dict:
+        return self.request("POST", "/screen/hash", {"region": region})
+
+    def screen_wait_change(self, region: Optional[dict] = None,
+                           previous_hash: str = "", timeout_ms: int = 10000,
+                           poll_ms: int = 250) -> dict:
+        return self.request("POST", "/screen/wait-change", {
+            "region": region, "previous_hash": previous_hash,
+            "timeout_ms": timeout_ms, "poll_ms": poll_ms})
+
     def ui_tree(self, max_depth: int = 6, max_elements: int = 500,
                 window_title: str = "") -> dict:
         query = urllib.parse.urlencode({
@@ -181,7 +206,7 @@ class AgentClient:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Client Avelo v1.9.1")
+    parser = argparse.ArgumentParser(description="Client Avelo v1.9.2")
     parser.add_argument("base_url", help="Contoh http://100.x.x.x:8765")
     parser.add_argument("--agent", default="Connor")
     parser.add_argument("--task", default="Remote GUI")
