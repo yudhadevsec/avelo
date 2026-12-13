@@ -10,7 +10,7 @@ Avelo lets an approved agent control a Windows laptop over Tailscale:
 screenshot, mouse, keyboard, shell, files, and a task queue in one agent.
 No installer. No separate GUI. Python is bundled in the release package.
 
-Version 1.9.2. Previously named Agent Remote Controller.
+Version 1.9.3. Previously named Agent Remote Controller.
 
 ## Features
 
@@ -42,6 +42,22 @@ Version 1.9.2. Previously named Agent Remote Controller.
   The timer stops when the code is used, expires, or a key is pressed
 - A short planet logo splash in the center of the terminal, then a
   small logo stays in the menu. The background follows the terminal
+- Update notification from GitHub Releases, checked at most once a
+  day, showing the current version, latest version, how far
+  behind the current version is, and a short what's new summary
+  from the release notes, with Download, Later, and Skip this
+  version. The SHA256
+  digest is verified before install, install needs owner approval,
+  and the old folder stays for rollback
+- Application playbooks in the repo `Playbook/` folders, downloaded
+  on demand per task and cached locally after SHA256 verification.
+  The core package stays light and carries only the catalog
+- Navigation map per application: fastest successful path first,
+  OCR fallback when an element changes
+- Visual verification: before and after screenshot hash, OCR target
+  text, at most 2 retries, honest failure with evidence
+- Owner dashboard on this laptop only, with status, version,
+  session, connected team, and permission decisions by owner token
 
 ## Requirements
 
@@ -98,9 +114,12 @@ Advanced Mode keeps items 1 to 5 the same and adds:
 7. Permission Settings
 8. Permission Requests
 9. Rotate Token
-10. Language / Bahasa
-11. Easy Mode
-12. Exit
+10. Check for Updates
+11. Playbooks
+12. Owner Dashboard
+13. Language / Bahasa
+14. Easy Mode
+15. Exit
 
 Exit is always last. The chosen mode is saved locally.
 
@@ -188,6 +207,130 @@ with a clear reason.
 CDP is read from localhost only. Never expose the CDP port.
 Avelo does not enable CDP and does not change how the browser is opened.
 
+## Updates
+
+When the menu opens, Avelo checks GitHub Releases at most once a
+day. A newer version shows the current version, the latest
+version, how far behind the current version is in days, months,
+or years, and a short what's new summary from the release notes.
+It then offers Download, Later, Skip this version, and Choose
+another version. The version switcher lists older and newer
+releases from GitHub, marks the installed and latest versions,
+warns clearly before a downgrade, and asks y/N before download
+and again before install. An empty answer means No.
+Download verifies the SHA256 digest from the release before
+anything is installed. Install happens only after the owner says
+yes, into a new folder next to the old one. The old folder stays
+untouched for rollback, and local files such as pairing and
+settings are copied to the new folder. Stop the old Avelo, then
+open `Start.bat` in the new folder.
+
+While the repo is private, the check needs a read only
+GitHub token from `AVELO_GITHUB_TOKEN` or the local update config
+outside the package, at `%LOCALAPPDATA%\Avelo\update.json` on
+Windows with a `github_token` field. Without a token the check
+fails honestly with a simple message. The token is never inside
+the package, the cache, or a log. `AVELO_NO_UPDATE_CHECK=1`
+turns the menu check off. Advanced Mode also has Check for
+Updates for a forced check, and `agentctl update --force` does
+the same from the CLI.
+
+Releases are built by GitHub Actions on a `v*` tag: tests run,
+the bundled runtime is built, the zip and its SHA256 file are
+published to the release.
+
+Menu sessions are hierarchical. Playbooks, updates, permission
+settings and requests, Guide, language, and Easy or Advanced
+Mode are submenus on a navigation stack with a breadcrumb and a
+session separator. Back returns one level to the parent menu
+with its context intact, never straight to the main menu, and
+information already shown is never overwritten.
+
+## Playbooks On Demand
+
+Playbooks live in the GitHub repo under `Playbook/`, one folder
+per application: `01-VMware`, `02-Windows-Settings`,
+`03-File-Explorer`, `04-Control-Panel`, `05-Chrome`, `06-Firefox`,
+`07-Edge`, and `08-Installer`. Each folder has `playbook.json`
+with its own version, steps, elements to find, main detection
+path, workflows, and success evidence, plus a `README.md`.
+
+Installing Avelo does not download every playbook. The core
+package carries only `Playbook/catalog.json`, a small snapshot
+with each playbook name, version, SHA256 hash, size, application,
+and task keywords. When a task arrives, Avelo picks the playbook
+it needs from the catalog, downloads only that one from the repo
+or a mirror, verifies the SHA256 hash and size, and caches it in
+`playbooks-cache/`. The next task reuses the cache. The catalog
+refreshes at most once a day, with the cached or bundled snapshot
+as offline fallback. If the laptop is offline and the playbook is
+not cached yet, Avelo fails honestly. It does not guess steps.
+
+A mirror can be set with `AVELO_PLAYBOOK_BASE_URL`, pointing at a
+folder that holds `catalog.json` and the playbook folders. Repo
+access uses the same read only token as update checks.
+
+Playbooks can grow any time without a new Avelo release. Edit the
+folder, bump its version, run
+`python scripts/build_playbook_catalog.py`, and commit. Automatic
+learning stays separate: a verified success becomes a candidate,
+and the owner approves it in the Playbooks menu before it becomes
+a permanent local playbook.
+
+Custom playbooks are your own declarative JSON or YAML files,
+like infrastructure as code, in `custom-playbooks/` next to
+Avelo. Copy `custom-playbooks/example-notepad.yaml`, tune the
+elements, detection order, retry, and timeout for your
+application, then validate and import:
+
+```text
+agentctl playbooks --validate my-playbook.yaml
+agentctl playbooks --import my-playbook.yaml
+agentctl playbooks --custom
+```
+
+A valid custom playbook wins over a core playbook with the same
+id. Validation refuses secret fields, and a playbook can never
+raise permissions or approve its own risky actions. Full
+format, tuning, evidence, and troubleshooting:
+[docs/CUSTOM-PLAYBOOKS.md](docs/CUSTOM-PLAYBOOKS.md).
+Indonesian summary:
+[docs/CUSTOM-PLAYBOOKS.id.md](docs/CUSTOM-PLAYBOOKS.id.md).
+
+CLI: `agentctl playbooks` lists the catalog and cache state,
+`agentctl playbooks vmware` downloads or reuses one playbook, and
+`agentctl playbooks --task "start the DC virtual machine"` picks
+by task.
+
+## Navigation Map and Visual Verification
+
+Successful menu paths are recorded per application in
+`navigation-map.json`. The next task reuses the fastest successful
+path first. When an element changes and the old path fails, the
+failure is recorded and the fallback is OCR text search, then
+visual verification.
+
+Visual verification compares before and after screenshots by
+hash, proves target text with OCR, retries at most 2 times, and
+reports honest failure with evidence when the screen did not
+change or the text is not there.
+
+Short OCR words got specific fixes. A small Yes or No dialog is
+upscaled 4x and the center dialog area is searched. An exact
+standalone word wins over a phrase, and a dropdown arrow read as
+the letter v, for example View v, no longer beats a standalone
+View and can be clicked when it is the only candidate.
+
+## Owner Dashboard
+
+Advanced Mode, Owner Dashboard, opens a local page from the agent
+at `http://127.0.0.1:8765/dashboard`. It shows status, version,
+the active session, the connected team, active tasks, and
+permission requests. Approve or deny needs the owner token typed
+into the form, plus the PIN when one is set. The page only works
+from this laptop through loopback. It is never exposed to the
+public internet, and the token never goes in the URL or a cookie.
+
 ## MCP
 
 `avelo_mcp.py` is an MCP stdio server that wraps the HTTP API.
@@ -242,7 +385,8 @@ Detail: [SECURITY.md](SECURITY.md).
 - [CHANGELOG.md](CHANGELOG.md): changes per version
 - [SECURITY.md](SECURITY.md): token and access rules
 - [BUILD-RUNTIME.md](BUILD-RUNTIME.md): release package
-- [RELEASE-NOTES-v1.9.2.md](RELEASE-NOTES-v1.9.2.md): this release
+- [RELEASE-NOTES-v1.9.3.md](RELEASE-NOTES-v1.9.3.md): this release
+- [Playbook/README.md](Playbook/README.md): on demand playbooks
 - [LICENSE](LICENSE): Apache License 2.0
 
 ## License

@@ -11,7 +11,7 @@ lewat Tailscale: screenshot, mouse, keyboard, shell, file, dan
 task queue dalam satu agent. Tanpa installer. Tanpa GUI terpisah.
 Python sudah termasuk di paket rilis.
 
-Versi 1.9.2. Sebelumnya bernama Agent Remote Controller.
+Versi 1.9.3. Sebelumnya bernama Agent Remote Controller.
 
 ## Fitur
 
@@ -43,6 +43,21 @@ Versi 1.9.2. Sebelumnya bernama Agent Remote Controller.
   Timer berhenti saat kode dipakai, kedaluwarsa, atau tombol ditekan
 - Splash logo planet singkat di tengah terminal, lalu logo kecil
   menetap di menu. Latar mengikuti warna terminal
+- Notifikasi update dari GitHub Releases, dicek maksimal sehari
+  sekali, menampilkan versi terpasang, versi terbaru, umur
+  ketertinggalan versi terpasang, dan ringkasan yang baru dari
+  catatan release, dengan Download, Nanti, dan Lewati versi ini. Digest
+  SHA256 diverifikasi sebelum pasang, pasang butuh persetujuan
+  pemilik, folder lama tetap ada untuk rollback
+- Playbook aplikasi di folder `Playbook/` repo, diunduh on-demand
+  per tugas dan dicache lokal setelah verifikasi SHA256. Paket
+  inti tetap ringan, hanya membawa katalog
+- Peta navigasi per aplikasi: jalur berhasil tercepat dulu,
+  fallback OCR bila elemen berubah
+- Verifikasi visual: hash screenshot sebelum dan sesudah, teks
+  target lewat OCR, retry maksimal 2, gagal jujur dengan bukti
+- Dashboard pemilik hanya dari laptop ini, berisi status, versi,
+  sesi, tim terhubung, dan keputusan izin dengan token pemilik
 
 ## Syarat
 
@@ -98,9 +113,12 @@ Advanced Mode menjaga nomor 1 sampai 5 tetap sama dan menambah:
 7. Pengaturan Izin
 8. Permintaan Izin
 9. Rotate Token
-10. Bahasa / Language
-11. Easy Mode
-12. Keluar
+10. Cek Update
+11. Playbook
+12. Dashboard Pemilik
+13. Bahasa / Language
+14. Easy Mode
+15. Keluar
 
 Keluar selalu terakhir. Mode yang dipilih tersimpan lokal.
 
@@ -186,6 +204,121 @@ dengan alasan jelas.
 CDP hanya dibaca dari localhost. Jangan expose port CDP.
 Avelo tidak mengaktifkan CDP dan tidak mengubah cara browser dibuka.
 
+## Update
+
+Saat menu dibuka, Avelo mengecek GitHub Releases maksimal sehari
+sekali. Versi yang lebih baru menampilkan versi terpasang,
+versi terbaru, umur ketertinggalan versi terpasang dalam hari,
+bulan, atau tahun, dan ringkasan yang baru dari catatan
+release. Setelah itu tampil Download, Nanti, Lewati versi ini,
+dan Pilih versi lain. Tukar versi menampilkan release lama dan
+baru dari GitHub, menandai versi terpasang dan terbaru, memberi
+peringatan jelas sebelum downgrade, dan bertanya y/N sebelum
+download dan lagi sebelum pasang. Jawaban kosong berarti Tidak.
+Download memverifikasi digest SHA256 dari
+release sebelum apa pun dipasang. Pasang hanya setelah pemilik
+menjawab ya, ke folder baru di sebelah folder lama. Folder lama
+tetap utuh untuk rollback, dan file lokal seperti pairing dan
+pengaturan disalin ke folder baru. Stop Avelo lama, lalu buka
+`Start.bat` di folder baru.
+
+Selama repo private, cek update butuh token baca GitHub dari
+`AVELO_GITHUB_TOKEN` atau config update lokal di luar paket, di
+`%LOCALAPPDATA%\Avelo\update.json` pada Windows dengan field
+`github_token`. Tanpa token, cek gagal jujur dengan pesan
+sederhana. Token tidak pernah ada di paket, cache, atau log.
+`AVELO_NO_UPDATE_CHECK=1` mematikan cek saat menu dibuka.
+Advanced Mode juga punya Cek Update untuk cek paksa, dan
+`agentctl update --force` melakukan hal yang sama dari CLI.
+
+Release dibangun GitHub Actions pada tag `v*`: tes jalan, runtime
+bawaan dibangun, zip dan file SHA256 diterbitkan ke release.
+
+## Playbook On-Demand
+
+Playbook tinggal di repo GitHub di folder `Playbook/`, satu folder
+per aplikasi: `01-VMware`, `02-Windows-Settings`,
+`03-File-Explorer`, `04-Control-Panel`, `05-Chrome`, `06-Firefox`,
+`07-Edge`, dan `08-Installer`. Setiap folder berisi
+`playbook.json` dengan versi sendiri, langkah, elemen yang
+dicari, jalur deteksi utama, workflow, dan bukti berhasil, plus
+`README.md`.
+
+Memasang Avelo tidak mengunduh semua playbook. Paket inti hanya
+membawa `Playbook/catalog.json`, snapshot kecil berisi nama,
+versi, hash SHA256, ukuran, aplikasi, dan kata kunci tugas tiap
+playbook. Saat tugas datang, Avelo memilih playbook yang
+dibutuhkan dari katalog, mengunduh hanya playbook itu dari repo
+atau mirror, memverifikasi hash SHA256 dan ukurannya, lalu
+menyimpannya di `playbooks-cache/`. Tugas berikutnya memakai
+cache. Katalog diperbarui maksimal sehari sekali, dengan cache
+atau snapshot bawaan sebagai cadangan offline. Bila laptop
+offline dan playbook belum ada di cache, Avelo gagal jujur.
+Langkah tidak ditebak.
+
+Mirror bisa dipasang lewat `AVELO_PLAYBOOK_BASE_URL`, menunjuk
+folder yang berisi `catalog.json` dan folder playbook. Akses repo
+memakai token baca yang sama dengan cek update.
+
+Playbook bisa diperkaya kapan saja tanpa rilis Avelo baru. Edit
+foldernya, naikkan versinya, jalankan
+`python scripts/build_playbook_catalog.py`, lalu commit. Belajar
+otomatis tetap terpisah: keberhasilan terverifikasi jadi
+kandidat, dan pemilik menyetujuinya di menu Playbook sebelum jadi
+playbook lokal permanen.
+
+Custom playbook adalah file JSON atau YAML deklaratif milikmu,
+seperti IaC, di folder `custom-playbooks/` di sebelah Avelo.
+Salin `custom-playbooks/example-notepad.yaml`, tuning elemen,
+urutan deteksi, retry, dan timeout untuk aplikasimu, lalu
+validasi dan impor:
+
+```text
+agentctl playbooks --validate my-playbook.yaml
+agentctl playbooks --import my-playbook.yaml
+agentctl playbooks --custom
+```
+
+Custom playbook valid menang atas playbook inti dengan id sama.
+Validasi menolak field rahasia, dan playbook tidak bisa
+menaikkan izin atau menyetujui aksi berisikonya sendiri.
+Ringkasan format: [docs/CUSTOM-PLAYBOOKS.id.md](docs/CUSTOM-PLAYBOOKS.id.md).
+Dokumentasi lengkap: [docs/CUSTOM-PLAYBOOKS.md](docs/CUSTOM-PLAYBOOKS.md).
+
+CLI: `agentctl playbooks` menampilkan katalog dan status cache,
+`agentctl playbooks vmware` mengunduh atau memakai ulang satu
+playbook, dan `agentctl playbooks --task "nyalakan virtual
+machine DC"` memilih berdasarkan tugas.
+
+## Peta Navigasi dan Verifikasi Visual
+
+Jalur menu yang berhasil dicatat per aplikasi di
+`navigation-map.json`. Tugas berikutnya memakai jalur berhasil
+tercepat dulu. Bila elemen berubah dan jalur lama gagal,
+kegagalan dicatat dan fallback-nya adalah pencarian teks OCR,
+lalu verifikasi visual.
+
+Verifikasi visual membandingkan screenshot sebelum dan sesudah
+lewat hash, membuktikan teks target dengan OCR, retry maksimal
+2 kali, dan melaporkan gagal jujur dengan bukti bila layar tidak
+berubah atau teks tidak ada.
+
+Kata OCR pendek dapat perbaikan khusus. Dialog kecil Yes atau No
+diperbesar 4x dan wilayah dialog tengah dicari. Kata persis
+berdiri sendiri menang atas frasa, dan panah dropdown yang
+terbaca huruf v, misalnya View v, tidak lagi mengalahkan View
+berdiri sendiri dan bisa diklik bila jadi satu-satunya kandidat.
+
+## Dashboard Pemilik
+
+Advanced Mode, Dashboard Pemilik, membuka halaman lokal dari
+agent di `http://127.0.0.1:8765/dashboard`. Isinya status,
+versi, sesi aktif, tim terhubung, tugas aktif, dan permintaan
+izin. Setujui atau tolak butuh token pemilik yang diketik di
+form, plus PIN bila dipasang. Halaman hanya jalan dari laptop
+ini lewat loopback. Tidak pernah terekspos ke internet publik,
+dan token tidak pernah masuk URL atau cookie.
+
 ## MCP
 
 `avelo_mcp.py` adalah server MCP stdio yang membungkus HTTP API.
@@ -240,7 +373,8 @@ Detail: [SECURITY.md](SECURITY.md).
 - [CHANGELOG.md](CHANGELOG.md): perubahan tiap versi
 - [SECURITY.md](SECURITY.md): aturan token dan akses
 - [BUILD-RUNTIME.md](BUILD-RUNTIME.md): paket rilis
-- [RELEASE-NOTES-v1.9.2.md](RELEASE-NOTES-v1.9.2.md): rilis ini
+- [RELEASE-NOTES-v1.9.3.md](RELEASE-NOTES-v1.9.3.md): rilis ini
+- [Playbook/README.md](Playbook/README.md): playbook on-demand
 - [LICENSE](LICENSE): Apache License 2.0
 
 ## Lisensi

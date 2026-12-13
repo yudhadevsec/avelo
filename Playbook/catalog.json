@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "playbooks": [
+    {
+      "id": "vmware",
+      "name": "VMware Workstation",
+      "version": "1.0.0",
+      "app": "VMware Workstation",
+      "folder": "01-VMware",
+      "path": "Playbook/01-VMware/playbook.json",
+      "sha256": "d88f1a39a8a2940b96deea1c4f16b1bed6f7512cdb91aa37547c09a9fd3c5bf5",
+      "size": 2596,
+      "keywords": [
+        "vmware",
+        "virtual machine",
+        "vm",
+        "nyalakan vm",
+        "hidupkan vm",
+        "matikan vm",
+        "snapshot",
+        "domain controller",
+        "dc",
+        "server virtual",
+        "guest"
+      ],
+      "aliases": [
+        "vmware",
+        "vmware workstation",
+        "vm"
+      ]
+    },
+    {
+      "id": "settings",
+      "name": "Windows Settings",
+      "version": "1.0.0",
+      "app": "Windows Settings",
+      "folder": "02-Windows-Settings",
+      "path": "Playbook/02-Windows-Settings/playbook.json",
+      "sha256": "a04cac96fc3d78cc049a72c982cc03cdb49f5b151371262901d9085d180ab3c1",
+      "size": 2341,
+      "keywords": [
+        "settings",
+        "pengaturan",
+        "windows settings",
+        "wifi",
+        "wi-fi",
+        "bluetooth",
+        "display",
+        "brightness",
+        "kecerahan",
+        "sound",
+        "suara",
+        "network settings",
+        "update windows",
+        "windows update",
+        "printer"
+      ],
+      "aliases": [
+        "settings",
+        "windows settings",
+        "pengaturan"
+      ]
+    },
+    {
+      "id": "explorer",
+      "name": "File Explorer",
+      "version": "1.0.0",
+      "app": "File Explorer",
+      "folder": "03-File-Explorer",
+      "path": "Playbook/03-File-Explorer/playbook.json",
+      "sha256": "e0db0cb98c775348e5b13f67edb1f38e497d023373ebf316e847893d2586f9b2",
+      "size": 2312,
+      "keywords": [
+        "explorer",
+        "file explorer",
+        "folder",
+        "file",
+        "cari file",
+        "find file",
+        "dokumen",
+        "document",
+        "download folder",
+        "sort files",
+        "urutkan file",
+        "rename file"
+      ],
+      "aliases": [
+        "explorer",
+        "file explorer",
+        "folder"
+      ]
+    },
+    {
+      "id": "control-panel",
+      "name": "Control Panel",
+      "version": "1.0.0",
+      "app": "Control Panel",
+      "folder": "04-Control-Panel",
+      "path": "Playbook/04-Control-Panel/playbook.json",
+      "sha256": "a3000a910a10bf35eb4b51b16ac525f08bf81398acc47bbd48c9e83a3d94dac8",
+      "size": 2218,
+      "keywords": [
+        "control panel",
+        "control",
+        "uninstall",
+        "program and features",
+        "programs and features",
+        "device manager",
+        "power options",
+        "user accounts",
+        "firewall settings"
+      ],
+      "aliases": [
+        "control panel",
+        "control"
+      ]
+    },
+    {
+      "id": "chrome",
+      "name": "Google Chrome",
+      "version": "1.0.0",
+      "app": "Google Chrome",
+      "folder": "05-Chrome",
+      "path": "Playbook/05-Chrome/playbook.json",
+      "sha256": "76c77d146a91af7dfe5c8c0d5dbcec21596eaab5ae7fb165e012a5d1b357bfa3",
+      "size": 2140,
+      "keywords": [
+        "chrome",
+        "google chrome",
+        "browser chrome",
+        "google search",
+        "cari di google",
+        "tab chrome"
+      ],
+      "aliases": [
+        "chrome",
+        "google chrome"
+      ]
+    },
+    {
+      "id": "firefox",
+      "name": "Mozilla Firefox",
+      "version": "1.0.0",
+      "app": "Mozilla Firefox",
+      "folder": "06-Firefox",
+      "path": "Playbook/06-Firefox/playbook.json",
+      "sha256": "26f912155a7571dc9b862146b9b631a35e904cdc8741cba79b2c767e3717b68f",
+      "size": 2175,
+      "keywords": [
+        "firefox",
+        "mozilla",
+        "browser firefox",
+        "tab firefox",
+        "gambar",
+        "video tab"
+      ],
+      "aliases": [
+        "firefox",
+        "mozilla firefox"
+      ]
+    },
+    {
+      "id": "edge",
+      "name": "Microsoft Edge",
+      "version": "1.0.0",
+      "app": "Microsoft Edge",
+      "folder": "07-Edge",
+      "path": "Playbook/07-Edge/playbook.json",
+      "sha256": "febfc5c3decba09d2077ef12bf6f4793ea39ede0472c7027e3e1d8a98a4b4456",
+      "size": 2090,
+      "keywords": [
+        "edge",
+        "microsoft edge",
+        "browser edge",
+        "bing"
+      ],
+      "aliases": [
+        "edge",
+        "microsoft edge"
+      ]
+    },
+    {
+      "id": "installer",
+      "name": "Generic Installer",
+      "version": "1.0.0",
+      "app": "Generic Installer",
+      "folder": "08-Installer",
+      "path": "Playbook/08-Installer/playbook.json",
+      "sha256": "bde1acd1428264d0ce1945c50a730e7f2150c0052f064e95128804152545683c",
+      "size": 2600,
+      "keywords": [
+        "installer",
+        "install",
+        "instal",
+        "pasang aplikasi",
+        "setup",
+        "install aplikasi",
+        "uninstall aplikasi",
+        "msi",
+        "exe setup"
+      ],
+      "aliases": [
+        "installer",
+        "setup",
+        "install"
+      ]
+    }
+  ]
+}

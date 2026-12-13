@@ -1,0 +1,105 @@
+{
+  "id": "vmware",
+  "name": "VMware Workstation",
+  "version": "1.0.0",
+  "app": "VMware Workstation",
+  "folder": "01-VMware",
+  "aliases": [
+    "vmware",
+    "vmware workstation",
+    "vm"
+  ],
+  "keywords": [
+    "vmware",
+    "virtual machine",
+    "vm",
+    "nyalakan vm",
+    "hidupkan vm",
+    "matikan vm",
+    "snapshot",
+    "domain controller",
+    "dc",
+    "server virtual",
+    "guest"
+  ],
+  "window_titles": [
+    "VMware Workstation"
+  ],
+  "launch": {
+    "command": "vmware.exe",
+    "direct_first": "vmrun list"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "check_running",
+      "action": "Check running VMs with vmrun list first",
+      "element": "vmrun output",
+      "detection": "direct",
+      "evidence": "vmrun lists the VM path or an empty list"
+    },
+    {
+      "id": "open",
+      "action": "Open VMware Workstation if GUI control is needed",
+      "element": "VMware Workstation window",
+      "detection": "ui_tree",
+      "evidence": "Window title contains VMware Workstation"
+    },
+    {
+      "id": "select_vm",
+      "action": "Select the target VM in the library",
+      "element": "VM name in library",
+      "detection": "ui_tree",
+      "evidence": "VM tab or summary shows the target name"
+    },
+    {
+      "id": "power",
+      "action": "Power on or shut down only as requested",
+      "element": "Power On button",
+      "detection": "ui_tree",
+      "evidence": "Button state changes and console appears"
+    },
+    {
+      "id": "verify",
+      "action": "Verify the guest state before reporting done",
+      "element": "Guest console or vmrun list",
+      "detection": "direct",
+      "evidence": "vmrun list or console text proves the state"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Start a VM and prove it runs",
+      "steps": [
+        "Check vmrun list",
+        "Power on the target VM",
+        "Wait for the guest console or login screen"
+      ],
+      "evidence": [
+        "vmrun list contains the VM",
+        "Console text or screenshot"
+      ]
+    },
+    {
+      "name": "Take a checkpoint before a risky change",
+      "steps": [
+        "Confirm the VM name with the owner",
+        "Take a snapshot with a clear name",
+        "List snapshots to prove it exists"
+      ],
+      "evidence": [
+        "Snapshot name in the list"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "vmrun list output",
+    "Console screenshot or guest text"
+  ],
+  "notes": "Direct vmrun beats GUI clicks. Never power off a VM without owner approval."
+}

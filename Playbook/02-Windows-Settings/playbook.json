@@ -1,0 +1,101 @@
+{
+  "id": "settings",
+  "name": "Windows Settings",
+  "version": "1.0.0",
+  "app": "Windows Settings",
+  "folder": "02-Windows-Settings",
+  "aliases": [
+    "settings",
+    "windows settings",
+    "pengaturan"
+  ],
+  "keywords": [
+    "settings",
+    "pengaturan",
+    "windows settings",
+    "wifi",
+    "wi-fi",
+    "bluetooth",
+    "display",
+    "brightness",
+    "kecerahan",
+    "sound",
+    "suara",
+    "network settings",
+    "update windows",
+    "windows update",
+    "printer"
+  ],
+  "window_titles": [
+    "Settings"
+  ],
+  "launch": {
+    "command": "ms-settings:",
+    "direct_first": "Open the exact ms-settings page"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "open_page",
+      "action": "Open the exact Settings page when known",
+      "element": "Settings page title",
+      "detection": "direct",
+      "evidence": "Page title matches the target setting"
+    },
+    {
+      "id": "search",
+      "action": "Search the setting name otherwise",
+      "element": "Find a setting box",
+      "detection": "ui_tree",
+      "evidence": "Search results show the setting"
+    },
+    {
+      "id": "change",
+      "action": "Change only the requested option",
+      "element": "Toggle or option control",
+      "detection": "ui_tree",
+      "evidence": "Control state shows the new value"
+    },
+    {
+      "id": "verify",
+      "action": "Read the value back before reporting done",
+      "element": "Option value text",
+      "detection": "ocr",
+      "evidence": "Screenshot or OCR shows the new value"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Change a setting and read it back",
+      "steps": [
+        "Open the exact ms-settings page",
+        "Change only the requested option",
+        "Read the new value on screen"
+      ],
+      "evidence": [
+        "Page title",
+        "New value visible"
+      ]
+    },
+    {
+      "name": "Check Windows Update status",
+      "steps": [
+        "Open ms-settings:windowsupdate",
+        "Read the status text, do not install without approval"
+      ],
+      "evidence": [
+        "Status text on screen"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Page title",
+    "New option value on screen"
+  ],
+  "notes": "Account, security, and network changes need owner approval first."
+}

@@ -1,0 +1,105 @@
+{
+  "id": "installer",
+  "name": "Generic Installer",
+  "version": "1.0.0",
+  "app": "Generic Installer",
+  "folder": "08-Installer",
+  "aliases": [
+    "installer",
+    "setup",
+    "install"
+  ],
+  "keywords": [
+    "installer",
+    "install",
+    "instal",
+    "pasang aplikasi",
+    "setup",
+    "install aplikasi",
+    "uninstall aplikasi",
+    "msi",
+    "exe setup"
+  ],
+  "window_titles": [
+    "Setup",
+    "Installer",
+    "Install"
+  ],
+  "launch": {
+    "command": "Run the installer file the owner approved",
+    "direct_first": "Silent switches only when the vendor documents them"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "confirm",
+      "action": "Confirm the installer name and source with the owner",
+      "element": "Installer file name",
+      "detection": "direct",
+      "evidence": "Owner approval recorded before launch"
+    },
+    {
+      "id": "uac",
+      "action": "Stop at the UAC prompt for the owner",
+      "element": "UAC Yes button",
+      "detection": "ocr",
+      "evidence": "Owner clicks Yes, agent never approves UAC"
+    },
+    {
+      "id": "wizard",
+      "action": "Follow Next, accept terms only as approved, then Install",
+      "element": "Next and Install buttons",
+      "detection": "ui_tree",
+      "evidence": "Progress bar or installing text appears"
+    },
+    {
+      "id": "finish",
+      "action": "Finish the wizard and close extra offers",
+      "element": "Finish button",
+      "detection": "ui_tree",
+      "evidence": "Wizard closes"
+    },
+    {
+      "id": "verify",
+      "action": "Launch or locate the installed app to prove success",
+      "element": "App window or Start menu entry",
+      "detection": "ocr",
+      "evidence": "App name or version is visible"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Install an approved app",
+      "steps": [
+        "Confirm installer name and source",
+        "Owner approves UAC",
+        "Follow the wizard, decline bundled offers",
+        "Launch the installed app to prove success"
+      ],
+      "evidence": [
+        "Finish page",
+        "App window or version"
+      ]
+    },
+    {
+      "name": "Verify an installation",
+      "steps": [
+        "Find the app in Start menu or Programs and Features",
+        "Read name and version"
+      ],
+      "evidence": [
+        "App name and version"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Finish page",
+    "Installed app opens or is listed"
+  ],
+  "notes": "Decline bundled offers. Never accept terms the owner has not approved."
+}

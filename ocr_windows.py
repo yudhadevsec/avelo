@@ -204,7 +204,11 @@ def deduplicate_candidates(candidates: list[dict[str, Any]],
     def priority(candidate: dict[str, Any]) -> tuple:
         exact_word = normalize_text(candidate.get("text") or "") == wanted
         area = candidate["rect"]["width"] * candidate["rect"]["height"]
-        return (0 if exact_word else 1, area,
+        # Skor tertinggi menang di tempat yang sama. Kata persis
+        # berdiri sendiri mengalahkan frasa yang memuatnya, misalnya
+        # View melawan View v atau View details.
+        return (0 if exact_word else 1,
+                -int(candidate.get("score") or 0), area,
                 candidate["rect"]["top"], candidate["rect"]["left"])
 
     kept: list[dict[str, Any]] = []
@@ -271,16 +275,43 @@ def _phrase_candidates(parsed: dict[str, Any], query: str, exact: bool) -> list[
             # baris, adalah elemen berdiri sendiri. Kata yang
             # menempel kata tetangga adalah bagian frasa.
             gap_limit = max(12.0, rect["height"] * 0.75)
-            prev_gap = (left - words[start - 1]["rect"]["right"]
-                        if start > 0 else None)
-            next_gap = (words[end]["rect"]["left"] - right
-                        if end < len(words) else None)
+            # Panah dropdown sering terbaca sebagai kata v, >, atau
+            # simbol kecil menempel di tombol, misalnya View v.
+            # Itu hiasan tombol, bukan kata frasa. Lewati hiasan
+            # saat menilai kata berdiri sendiri.
+            adornments = {"v", "∨", "⌄", "⌃", "^", ">", "<", "»", "«",
+                          "•", "·", "|", ":", "x", "×"}
+            prev_index = start - 1
+            while prev_index >= 0 and norms[prev_index] in adornments:
+                prev_index -= 1
+            next_index = end
+            while next_index < len(words) and norms[next_index] in adornments:
+                next_index += 1
+            prev_gap = (left - words[prev_index]["rect"]["right"]
+                        if prev_index >= 0 else None)
+            next_gap = (words[next_index]["rect"]["left"] - right
+                        if next_index < len(words) else None)
+            # Hiasan di antara kata dan tetangga asli tidak membuat
+            # kata berdiri sendiri. View v details tetap frasa.
+            if prev_index < start - 1 and prev_gap is not None \
+                    and prev_gap <= gap_limit * 3:
+                prev_gap = 0
+            if next_index > end and next_gap is not None \
+                    and next_gap <= gap_limit * 3:
+                next_gap = 0
             standalone = exact_line or (
                 (prev_gap is None or prev_gap > gap_limit)
                 and (next_gap is None or next_gap > gap_limit))
             embedded = exact_span and not standalone
+            adornment_adjacent = (prev_index < start - 1
+                                  or next_index > end)
             if exact_line:
                 score = 100
+            elif exact_span and standalone and adornment_adjacent:
+                # View v adalah tombol View dengan panah dropdown.
+                # Boleh diklik bila sendirian, tapi View berdiri
+                # sendiri tanpa hiasan selalu menang atasnya.
+                score = 65
             elif exact_span and standalone:
                 score = 90
             elif exact_span:
@@ -327,14 +358,48 @@ def _edit_distance(a: str, b: str) -> int:
     return edits + (len(long) - j)
 
 
+def _confusable_fold(value: str) -> str:
+    """Samakan huruf yang sering tertukar OCR pada kata pendek.
+
+    Yes bisa terbaca Ycs atau Ye5, View bisa terbaca Vicw.
+    Lipatan ini hanya untuk cadangan skor rendah, kata persis
+    selalu menang lebih dulu.
+    """
+    text = normalize_text(value)
+    text = text.replace("rn", "m").replace("vv", "w")
+    return text.translate(str.maketrans({
+        "0": "o", "1": "l", "5": "s", "c": "e", "i": "l",
+    }))
+
+
 def find_text(parsed: dict[str, Any], query: str, exact: bool = False) -> list[dict[str, Any]]:
     found = _phrase_candidates(parsed, query, exact)
     if found or exact:
         return found
+    wanted = normalize_text(query)
+    if " " in wanted or not wanted:
+        return found
+    # Kata pendek seperti Yes dan View: huruf tertukar OCR tetap
+    # ditemukan dengan skor rendah. Kata persis sudah menang di
+    # atas, jadi cadangan ini tidak mengalahkan hasil persis.
+    if len(wanted) <= 6:
+        folded = _confusable_fold(wanted)
+        fuzzy = []
+        for word in parsed.get("words") or []:
+            if _confusable_fold(word.get("text") or "") != folded:
+                continue
+            if normalize_text(word.get("text") or "") == wanted:
+                continue
+            rect = word["rect"]
+            fuzzy.append({"text": word["text"], "query": query, "rect": rect,
+                          "center": word["center"], "confidence": None,
+                          "source": "ocr", "line_text": word.get("line_text") or "",
+                          "score": 60, "fuzzy": True, "standalone": True})
+        if fuzzy:
+            return deduplicate_candidates(fuzzy, query)
     # Cadangan fuzzy satu huruf untuk tab kecil seperti Gambar yang
     # terbaca mirip. Hanya kata tunggal panjang, skor rendah.
-    wanted = normalize_text(query)
-    if len(wanted) < 5 or " " in wanted:
+    if len(wanted) < 5:
         return found
     fuzzy = []
     for word in parsed.get("words") or []:
@@ -712,6 +777,11 @@ def _ocr_scale(width: int, height: int, query: str, tiled: bool) -> float:
     masih wajar untuk mesin OCR.
     """
     short = len(normalize_text(query).replace(" ", "")) <= 6
+    # Dialog kecil seperti konfirmasi Yes dan No diperbesar 4x.
+    # Teks tombolnya kecil dan OCR mudah melewatkannya.
+    if len(normalize_text(query).replace(" ", "")) <= 3 \
+            and width <= 800 and height <= 600:
+        return 4.0
     if short and width <= 1000 and width * 3 <= 3900 and height * 3 <= 2400:
         return 3.0
     if (tiled or width < 1200) and width * 2 <= 3200:
@@ -779,6 +849,23 @@ def recognize_screen_image(image: Any, offset_x: int = 0, offset_y: int = 0,
         return recognizer(_png_bytes(prepared), offset_x=offset_x,
                           offset_y=offset_y, scale=scale)
 
+    def run_dialog(variant: str) -> dict[str, Any]:
+        # Dialog konfirmasi biasanya di tengah layar. Wilayah
+        # tengah diperbesar 3x supaya kata pendek seperti Yes
+        # terbaca, tanpa menunggu varian kontras yang lambat.
+        crop_width = max(320, int(width * 0.7))
+        crop_height = max(240, int(height * 0.7))
+        left = max(0, (width - crop_width) // 2)
+        top = max(0, (height - crop_height) // 2)
+        crop = image.crop((left, top, left + crop_width,
+                           top + crop_height))
+        scale = _ocr_scale(crop_width, crop_height, query, tiled=True)
+        scale = max(scale, 3.0) if crop_width * 3 <= 4200 else scale
+        prepared = _image_variant(crop, variant, scale)
+        return recognizer(_png_bytes(prepared),
+                          offset_x=offset_x + left,
+                          offset_y=offset_y + top, scale=scale)
+
     def found(parsed: dict[str, Any]) -> bool:
         if not query:
             return False
@@ -803,6 +890,10 @@ def recognize_screen_image(image: Any, offset_x: int = 0, offset_y: int = 0,
     # lambat. Hanya jalan bila hasil sebelumnya belum cukup.
     if large and query and " " not in normalize_text(query):
         plan.append(("top_strip", "original"))
+    # Kata sangat pendek seperti Yes, No, OK: cari dialog tengah
+    # dengan upscale sebelum varian kontras dan invert.
+    if query and len(normalize_text(query).replace(" ", "")) <= 3:
+        plan.append(("dialog", "original"))
     plan.extend([("tiles" if large else "single", "contrast"),
                  ("tiles" if large else "single", "invert")])
 
@@ -814,6 +905,8 @@ def recognize_screen_image(image: Any, offset_x: int = 0, offset_y: int = 0,
                 candidate = run_tiles(variant)
             elif mode == "top_strip":
                 candidate = run_top_strip(variant)
+            elif mode == "dialog":
+                candidate = run_dialog(variant)
             else:
                 candidate = run_single(variant)
         except Exception as exc:

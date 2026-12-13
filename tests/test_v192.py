@@ -31,8 +31,8 @@ def sample_ocr():
 
 
 def test_version_192():
-    assert agent.VERSION == "1.9.2"
-    assert agentctl.VERSION == "1.9.2"
+    assert agent.VERSION == "1.9.3"
+    assert agentctl.VERSION == "1.9.3"
 
 
 def test_ocr_parse_offset_and_scale():
@@ -241,7 +241,7 @@ def ready_probes(**overrides):
         "admin": True,
         "tailscale_ip": "100.64.0.10",
         "probe": {"state": "running",
-                  "data": {"version": "1.9.2", "port": 8765,
+                  "data": {"version": "1.9.3", "port": 8765,
                            "bind_host": "100.64.0.10"}},
         "firewall": (True, "Aturan firewall Avelo ada."),
         "clients": [{"name": "Connor", "role": "operator"}],

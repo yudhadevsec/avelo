@@ -15,3 +15,10 @@ tasks.json
 device-rules.json
 permissions.json
 menu-mode.txt
+language.txt
+update-cache.json
+playbook-candidates.json
+learned-playbooks.json
+navigation-map.json
+playbooks-cache/
+updates/

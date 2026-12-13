@@ -1,0 +1,100 @@
+{
+  "id": "explorer",
+  "name": "File Explorer",
+  "version": "1.0.0",
+  "app": "File Explorer",
+  "folder": "03-File-Explorer",
+  "aliases": [
+    "explorer",
+    "file explorer",
+    "folder"
+  ],
+  "keywords": [
+    "explorer",
+    "file explorer",
+    "folder",
+    "file",
+    "cari file",
+    "find file",
+    "dokumen",
+    "document",
+    "download folder",
+    "sort files",
+    "urutkan file",
+    "rename file"
+  ],
+  "window_titles": [
+    "File Explorer"
+  ],
+  "launch": {
+    "command": "explorer.exe",
+    "direct_first": "Open the exact folder path"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "open_folder",
+      "action": "Open the exact folder path",
+      "element": "Address bar",
+      "detection": "direct",
+      "evidence": "Address bar shows the target path"
+    },
+    {
+      "id": "search",
+      "action": "Search by file name when the path is unknown",
+      "element": "Search box",
+      "detection": "ui_tree",
+      "evidence": "Result list shows the file name"
+    },
+    {
+      "id": "sort_view",
+      "action": "Sort or change view only when asked",
+      "element": "View menu",
+      "detection": "ui_tree",
+      "evidence": "Column order or view mode changes on screen"
+    },
+    {
+      "id": "verify",
+      "action": "Verify the target file or folder is visible",
+      "element": "File name in list",
+      "detection": "ocr",
+      "evidence": "OCR or UI tree reads the target name"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Find a file by name",
+      "steps": [
+        "Open the likely folder or This PC",
+        "Search the exact file name",
+        "Verify the result name and folder"
+      ],
+      "evidence": [
+        "File name in results",
+        "Address bar path"
+      ]
+    },
+    {
+      "name": "Sort and view a folder",
+      "steps": [
+        "Open the exact folder path",
+        "Sort by the requested column",
+        "Verify the first items match the order"
+      ],
+      "evidence": [
+        "Column header arrow",
+        "Item order on screen"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Address bar path",
+    "Target name visible in the list"
+  ],
+  "notes": "Do not delete or move files from Explorer without explicit approval."
+}

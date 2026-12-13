@@ -1,0 +1,32 @@
+{
+  "apiVersion": "avelo.dev/v1",
+  "kind": "Playbook",
+  "metadata": {
+    "id": "example-notepad-json",
+    "name": "Example Notepad JSON",
+    "version": "1.0.0",
+    "app": "Notepad",
+    "description": "JSON form of the custom playbook example.",
+    "author": "Your Name"
+  },
+  "spec": {
+    "aliases": ["notepad json"],
+    "keywords": ["notepad", "catatan"],
+    "window_titles": ["Notepad"],
+    "launch": {"command": "notepad.exe", "direct_first": ""},
+    "detection_order": ["ui_tree", "ocr", "region_screenshot"],
+    "tuning": {"preferred_detection": "ui_tree", "retry": 2,
+               "timeout_seconds": 60},
+    "steps": [
+      {"id": "open", "action": "Open Notepad",
+       "element": "Notepad window", "detection": "ui_tree",
+       "evidence": "Window title contains Notepad"},
+      {"id": "verify", "action": "Verify before reporting done",
+       "element": "Editor text", "detection": "ocr",
+       "evidence": "OCR reads the expected text"}
+    ],
+    "workflows": [],
+    "success_evidence": ["Editor screenshot"],
+    "notes": "Do not save without owner approval."
+  }
+}

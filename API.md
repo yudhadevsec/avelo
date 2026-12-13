@@ -96,7 +96,7 @@ These endpoints need a token, but no session.
 | GET | `/services?limit=100` | Service list |
 | GET | `/screenshot?quality=70` | JPEG screenshot, region supported |
 | GET | `/sessions` | Active session and short history |
-| GET | `/update-check` | Local version check |
+| GET | `/update-check` | GitHub Releases update check, cached daily |
 | GET | `/files?path=<path>` | Contents of an allowed folder |
 | GET | `/files/download?path=<path>` | Download a file |
 | POST | `/network/diagnose` | IP, DNS, ping, and TCP check |
@@ -352,6 +352,160 @@ fully visible. For those, screenshot and coordinates remain the last path.
 `invoke_element`, and `wait_ui`. The token is read from an argument
 or the `AVELO_TOKEN` environment variable.
 `AGENT_REMOTE_TOKEN` is still accepted.
+
+## New in v1.9.3
+
+### Update Check
+
+```text
+GET  /update-check?force=false&lang=en
+POST /update-check/skip?version=1.9.4
+```
+
+The menu checks GitHub Releases when it opens, at most once a
+day, with a local cache in `update-cache.json`. A newer version
+shows the current version, latest version, version age, and a
+short what's new summary, then offers Download, Later, Skip this
+version, and Choose another version in English or Indonesia.
+The version switcher lists older and newer GitHub releases with
+installed and latest marks, warns before a downgrade, and asks
+y/N before download and before install. Menu sessions are
+hierarchical: submenus keep their context and Back returns one
+level to the parent menu. The response carries
+`current_version`, `latest_version`, `update_available`,
+`summary`, `summary_lines`, `behind_days`, `age_days`,
+`far_behind`, `notification`, `asset` with `name`, `url`,
+`size`, and `sha256` from the release digest, plus `from_cache`
+and a simple `message`.
+
+While the repo is private, the check needs a read only token from
+`AVELO_GITHUB_TOKEN` or the local update config outside the
+package. Without a token it fails honestly with a simple
+message. The token is never in the response, the cache, or a log.
+Download verifies SHA256 against the release digest. A release
+without a digest is refused. Install needs explicit owner
+approval and goes to a new folder. The old folder stays for
+rollback. Skip is owner only from loopback with the master token.
+
+GitHub Actions workflow `.github/workflows/release.yml` runs on
+a `v*` tag: tests, playbook catalog check, bundled runtime
+build, zip build, SHA256 file, and release publish.
+
+### Playbooks On Demand
+
+Playbooks live in the repo under `Playbook/`, one folder per
+application: `01-VMware`, `02-Windows-Settings`,
+`03-File-Explorer`, `04-Control-Panel`, `05-Chrome`, `06-Firefox`,
+`07-Edge`, `08-Installer`. The core package carries only
+`Playbook/catalog.json`. Installing Avelo downloads no playbook.
+
+```text
+GET  /playbooks
+GET  /playbooks/select?task=start+the+DC+virtual+machine
+POST /playbooks/ensure        {"task":"start the DC virtual machine"}
+POST /playbooks/ensure        {"playbook_id":"vmware"}
+GET  /playbooks/vmware
+GET  /playbooks/custom
+POST /playbooks/custom/validate  {"filename":"my.yaml","content":"..."}
+POST /playbooks/custom/import    {"filename":"my.yaml","content":"...","overwrite":false}
+GET  /playbooks/candidates
+POST /playbooks/candidates    {"playbook":{...},"evidence":"...","verified":true}
+POST /playbooks/candidates/{id}/approve
+POST /playbooks/candidates/{id}/reject
+```
+
+`GET /playbooks` returns the catalog only: id, name, version,
+app, folder, size, sha256, keywords, and `cached`. It downloads
+no playbook content. The catalog refreshes at most once a day,
+with cached or bundled snapshot as offline fallback.
+
+Select scores task keywords against the catalog and returns the
+best match plus ranked candidates, still without downloading.
+Ensure downloads only the needed playbook from the repo or the
+`AVELO_PLAYBOOK_BASE_URL` mirror, verifies SHA256 and size
+against the catalog before use, and caches it in
+`playbooks-cache/`. A hash mismatch is refused and not cached.
+Offline with no cache answers `503` with an honest message.
+Steps are never guessed. Each playbook has its own version, so
+playbooks can be enriched without a new Avelo release. Regenerate
+the catalog with `python scripts/build_playbook_catalog.py`.
+
+Custom playbooks are declarative JSON or YAML files, IaC style,
+in the local `custom-playbooks/` folder or
+`AVELO_CUSTOM_PLAYBOOKS`. A valid custom playbook wins over a
+core playbook with the same id. Validate and import are owner
+only from loopback. Secret fields are refused and a playbook
+cannot raise permissions. Full format, tuning, evidence, and
+troubleshooting: `docs/CUSTOM-PLAYBOOKS.md`, Indonesian
+summary `docs/CUSTOM-PLAYBOOKS.id.md`. CLI:
+`agentctl playbooks --validate FILE`, `--import FILE`, and
+`--custom`.
+
+Automatic learning is separate. A verified success with evidence
+becomes a candidate. Only the owner, from loopback with the
+master token, approves or rejects it. Approved candidates become
+permanent local playbooks in `learned-playbooks.json`.
+
+### Navigation Map
+
+```text
+GET  /navigation/plan?app=VMware&goal=Power+On
+POST /navigation/record  {"app":"VMware","goal":"Power On",
+  "path":[{"action":"click","element":"Power On","detection":"ui_tree"}],
+  "duration_ms":1200,"success":true}
+```
+
+Successful paths are recorded per application in
+`navigation-map.json`. Plan returns the fastest successful path
+first, plus an OCR fallback step for when an element changes.
+Record with `success:false` marks the old path as failed so it
+drops in rank. The fallback is OCR text search, then visual
+verification.
+
+### Visual Verification
+
+```text
+POST /verify/visual  {"target_text":"Powered On",
+                      "before_hash":"<hash from /screen/hash>",
+                      "region":{...}}
+```
+
+Needs a session. Captures the screen now, compares the hash with
+`before_hash`, and proves `target_text` with OCR. The response
+carries `passed`, `changed`, `text_found`, both hashes,
+`evidence`, and `problems`. Failure is honest: no change or no
+target text means `passed:false` with the reason. The internal
+retry helper retries at most 2 times and records every attempt.
+
+### Owner Dashboard
+
+```text
+GET  /dashboard
+POST /dashboard/approvals/{id}/decide
+     form fields: token, decision, pin
+```
+
+A local HTML page from the agent: status, version, session,
+connected team, active tasks, and permission requests. Loopback
+only. A request from the tailnet or anywhere else gets `403`.
+Decisions need the owner token typed into the form, plus the PIN
+when set. Decisions are `allow_once`, `always_allow`, and `deny`.
+The token never goes in the URL or a cookie. The agent also
+listens on `127.0.0.1` next to the Tailscale bind so the owner
+can open the dashboard on the same laptop. Loopback is never
+exposed to the public internet.
+
+### Short Word OCR
+
+A small Yes or No dialog is upscaled 4x, and the center dialog
+area is searched for very short words. An exact standalone word
+wins over a phrase. A dropdown arrow read as the letter v, for
+example View v, scores below a standalone View, so the
+standalone View wins, and View v alone is still clickable as the
+only candidate. A word inside a real phrase, for example View
+details, is still refused without `occurrence`. Common OCR letter
+confusions for short words, for example Ycs for Yes, are a low
+score fallback only. Exact words always win first.
 
 ## New in v1.9.2
 

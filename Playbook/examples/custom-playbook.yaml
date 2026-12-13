@@ -1,0 +1,43 @@
+apiVersion: avelo.dev/v1
+kind: Playbook
+metadata:
+  id: example-notepad
+  name: Example Notepad
+  version: 1.0.0
+  app: Notepad
+  description: Contoh custom playbook. Salin, ubah, lalu validasi.
+  author: Your Name
+spec:
+  aliases: [notepad, catatan]
+  keywords: [notepad, catatan, teks, notes]
+  window_titles: [Notepad]
+  launch:
+    command: notepad.exe
+    direct_first: ""
+  detection_order: [ui_tree, ocr, region_screenshot]
+  tuning:
+    preferred_detection: ui_tree
+    retry: 2
+    timeout_seconds: 60
+  steps:
+    - id: open
+      action: Open Notepad
+      element: Notepad window
+      detection: ui_tree
+      evidence: Window title contains Notepad
+    - id: write
+      action: Click the text area and type the requested text
+      element: Text area
+      detection: ui_tree
+      evidence: Typed text is visible in the editor
+    - id: verify
+      action: Verify the text before reporting done
+      element: Editor text
+      detection: ocr
+      evidence: OCR reads the expected text
+  workflows:
+    - name: Write a short note
+      steps: [Open Notepad, Type the note, Verify the text]
+      evidence: [Editor screenshot or OCR text]
+  success_evidence: [Editor screenshot, OCR text]
+  notes: Do not save or overwrite a file without owner approval.

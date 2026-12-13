@@ -1,5 +1,108 @@
 # Changelog
 
+## 1.9.3
+
+Update notification, on demand playbooks, navigation map, visual
+verification, short word OCR fixes, and an owner dashboard.
+The core package stays light. Playbooks live in the repo and are
+downloaded only when a task needs them.
+
+### New
+
+- Update checker `update_checker.py`. The menu checks GitHub
+  Releases when it opens, at most once a day with a local cache.
+  Notification shows the current version, latest version, how
+  far behind the current version is in days, months, or years,
+  and a short what's new summary from the release notes. It
+  offers Download, Later, and Skip this version in English and
+  Indonesia. Download verifies SHA256 from the
+  release digest, a release without a digest is refused, install
+  needs explicit owner approval, and the new version goes to a
+  new folder while the old folder stays for rollback. Local
+  pairing and settings files are copied, never taken from the zip.
+  While the repo is private, the check needs a read only token from
+  `AVELO_GITHUB_TOKEN` or the local update config outside the
+  package. Without a token the check fails honestly with a simple
+  message. The token is never in the package, cache, or log.
+- Version switcher in the update menu. Older and newer releases
+  are listed from GitHub with installed and latest marks, a
+  clear downgrade warning, y/N confirmation before download and
+  before install, SHA256 verification, install to a new folder,
+  and the current folder kept for rollback.
+- Hierarchical menu sessions. Playbooks, updates, permission
+  settings and requests, Guide, language, and Easy or Advanced
+  Mode run on a navigation stack with breadcrumb and session
+  separator. Back returns one level to the parent menu with its
+  context intact. Shown information is never overwritten and
+  there is no sudden jump to the main menu.
+- Custom playbooks in declarative JSON or YAML, IaC style:
+  `apiVersion: avelo.dev/v1`, `kind: Playbook`, `metadata`, and
+  `spec` with steps, detection order, and tuning. Schema in
+  `Playbook/playbook.schema.json`, examples in
+  `custom-playbooks/example-notepad.yaml` and
+  `Playbook/examples/`. Local user folder `custom-playbooks/`
+  or `AVELO_CUSTOM_PLAYBOOKS`, validated import with
+  `agentctl playbooks --validate`, `--import`, and `--custom`,
+  menu and owner API included. A valid custom playbook wins
+  over a core playbook with the same id, secret fields are
+  refused, and custom playbooks survive updates. Full docs in
+  `docs/CUSTOM-PLAYBOOKS.md`, Indonesian summary in
+  `docs/CUSTOM-PLAYBOOKS.id.md`.
+- GitHub Actions workflow `.github/workflows/release.yml`: a `v*`
+  tag runs tests, checks the playbook catalog, builds the bundled
+  runtime, builds the zip with `scripts/build_release.py`, writes
+  the SHA256 file, and publishes the release.
+- Playbooks on demand. Repo folder `Playbook/` holds one folder
+  per application: `01-VMware`, `02-Windows-Settings`,
+  `03-File-Explorer`, `04-Control-Panel`, `05-Chrome`,
+  `06-Firefox`, `07-Edge`, `08-Installer`, each with
+  `playbook.json`, its own version, steps, elements, detection
+  path, workflows, success evidence, and a `README.md`.
+  `Playbook/catalog.json` carries name, version, SHA256, size,
+  application, and task keywords. The package carries only the
+  catalog snapshot. Avelo selects the playbook a task needs,
+  downloads only that one from the repo or a mirror, verifies
+  hash and size, and caches it in `playbooks-cache/`. Offline
+  with no cache fails honestly. API: `GET /playbooks`,
+  `GET /playbooks/select`, `POST /playbooks/ensure`,
+  `GET /playbooks/{id}`. CLI: `agentctl playbooks`,
+  `agentctl playbooks vmware`, `agentctl playbooks --task ...`.
+- Automatic learning stays separate. A verified success with
+  evidence becomes a candidate in `playbook-candidates.json`.
+  The owner approves or rejects it in the Playbooks menu or the
+  owner only API before it becomes a permanent local playbook.
+- Navigation map `navigation.py`. Successful menu paths are
+  recorded per application in `navigation-map.json`, the fastest
+  successful path is reused first, failures drop a path in rank,
+  and the fallback when an element changes is OCR text search.
+  API: `GET /navigation/plan`, `POST /navigation/record`.
+- Visual verification `verify.py` and `POST /verify/visual`.
+  Before and after screenshot hash, OCR target text, at most
+  2 retries, honest failure with evidence.
+- Owner dashboard and team status page at `/dashboard`, served
+  by the agent on loopback only. Status, version, session,
+  connected team, active tasks, and permission requests.
+  Approve or deny needs the owner token in the form, plus PIN
+  when set. Never exposed to the public internet. The agent now
+  also listens on `127.0.0.1` next to the Tailscale bind so
+  owner local pages and endpoints work on the same laptop.
+- Advanced Mode menu adds Check for Updates, Playbooks, and
+  Owner Dashboard. Easy Mode is unchanged. English and Indonesia
+  strings cover the new menu, update prompt, playbooks, and
+  dashboard. Capitalization stays tidy, no em dash in menu or docs.
+
+### Fixed
+
+- Short word OCR. Yes and No dialogs: small dialog upscale 4x,
+  center dialog search for very short words, and a low score
+  fallback for common OCR letter confusions such as Ycs for Yes.
+  Exact words always win first.
+- View read as a phrase. A dropdown arrow read as the letter v,
+  View v, is button decoration, not a phrase word. A standalone
+  View wins over View v, View v alone is clickable, and View
+  inside a real phrase such as View details is still refused
+  without `occurrence`.
+
 ## 1.9.2
 
 Precision and adaptation. Layered detection in order:
