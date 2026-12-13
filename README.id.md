@@ -20,12 +20,17 @@ Versi 1.9.3. Sebelumnya bernama Agent Remote Controller.
 ![Gemini](https://img.shields.io/badge/Gemini-API%20%2F%20MCP-444444?style=flat-square)
 ![Hermes](https://img.shields.io/badge/Hermes-API%20%2F%20MCP-444444?style=flat-square)
 ![OpenClaw](https://img.shields.io/badge/OpenClaw-API%20%2F%20MCP-444444?style=flat-square)
+![Muse AI](https://img.shields.io/badge/Muse%20AI-API%20%2F%20MCP-444444?style=flat-square)
+![Dots GPT](https://img.shields.io/badge/Dots%20GPT-API%20%2F%20MCP-444444?style=flat-square)
+![Grok](https://img.shields.io/badge/Grok-API%20%2F%20MCP-444444?style=flat-square)
+![Claude Duet](https://img.shields.io/badge/Claude%20Duet-API%20%2F%20MCP-444444?style=flat-square)
 ![MCP clients](https://img.shields.io/badge/MCP%20clients-supported-444444?style=flat-square)
 
-Avelo tidak terikat ke satu agent AI. Muse, ChatGPT, Gemini,
-Hermes, OpenClaw, dan client MCP lain bisa memakai Avelo lewat
-HTTP API atau adapter MCP di `avelo_mcp.py`, selama agent itu
-bisa memanggil tools atau membuat request HTTP.
+Avelo bisa dipakai banyak agent AI, bukan hanya satu. Muse,
+ChatGPT, Gemini, Hermes, OpenClaw, Muse AI, Dots GPT, Grok,
+Claude Duet, dan agent MCP atau API lain bisa memakai Avelo
+lewat HTTP API atau adapter MCP di `avelo_mcp.py`. Agent hanya
+perlu bisa memanggil tools atau membuat request HTTP.
 
 Akses tetap di tangan pemilik laptop. Pemilik menjalankan Avelo,
 menentukan Level Akses saat pairing, dan memberi kode pairing
