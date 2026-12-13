@@ -1,25 +1,26 @@
-# Agent Remote Controller by yudhadevsec
+<p align="center">
+  <img src="assets/avelo-banner.png" alt="Avelo" width="100%">
+</p>
 
-Remote laptop Windows lewat Tailscale.
-Versi CLI. Tanpa installer. Tanpa GUI.
+# Avelo
 
-Agent ini tidak terikat Muse.
-Agent lain, script, atau aplikasi apa pun bisa memakainya lewat HTTP API.
-Syaratnya: masuk tailnet yang sama dan punya token yang sah.
+Secure, flexible, lightweight autonomous remote agent.
 
-## Fitur
+Avelo mengontrol laptop Windows dari jarak jauh lewat Tailscale dan HTTP API. Versi CLI, tanpa installer, tanpa GUI. Agent, script, atau aplikasi apa pun bisa memakainya selama berada di tailnet yang sama dan punya token yang sah.
 
-- Status dan inventory laptop
-- Screenshot
-- Mouse dan keyboard
-- PowerShell sebagai administrator
-- Buka aplikasi
+## Fitur utama
+
+- Status dan inventory laptop, cek jaringan
+- Screenshot dan live view WebSocket `/live` (1 sampai 15 fps, frame dikirim saat layar berubah)
+- Mouse, keyboard, batch action, dan klik elemen UI
+- Accessibility tree Windows UI Automation, fallback Win32
+- PowerShell sebagai administrator, buka aplikasi
 - Lihat, unduh, dan unggah file di folder yang diizinkan
-- Lihat dan hentikan proses
-- Lihat dan kontrol service Windows
-- Cek jaringan
+- Lihat dan hentikan proses, kontrol service Windows
+- Task queue dengan status, heartbeat, checkpoint, dan laporan per task
+- Client helper `connor_client.py` untuk script dan agent lain
 
-## Cara pakai
+## Mulai
 
 1. Pastikan Tailscale aktif di tailnet yang sama.
 2. Unzip paket rilis ke folder mana pun.
@@ -27,83 +28,30 @@ Syaratnya: masuk tailnet yang sama dan punya token yang sah.
 4. Pilih `1. Start`. Pastikan status `RUNNING` dan `Admin: ya`.
 5. Pilih `4. Pairing`. Beri kode pairing ke agent yang akan terhubung.
 
-Window menu harus tetap terbuka.
-Keluar dari menu akan menghentikan agent dan watchdog, lalu
-memverifikasi tidak ada proses helper tersisa dari folder ini.
+Window menu harus tetap terbuka. Keluar dari menu menghentikan agent dan watchdog.
 
-## Menu
+Menu: `1 Start`, `2 Status`, `3 Stop`, `4 Pairing`, `5 Logs`, `6 Rotate Token`, `7 Keluar`.
 
-1. Start
-2. Status
-3. Stop
-4. Pairing
-5. Logs
-6. Rotate Token
-7. Keluar
+## Keamanan
+
+- Semua aksi kontrol butuh token valid dan session aktif.
+- Token client bisa dibatasi scope `read`, `file`, `shell`, `gui`, `admin`, dan bisa dihentikan darurat tanpa mematikan token lain.
+- Policy hijau jalan, kuning perlu approval, merah diblokir.
+- Approval terpisah dengan token approval dan PIN opsional. Agent tidak bisa approve tugasnya sendiri.
+- Task tidak bisa `done` tanpa verifikasi lulus dan bukti.
+- Aturan perangkat dibaca dari `device-rules.json`. Contoh ada di `device-rules.example.json`.
+
+Detail aturan token dan akses ada di [SECURITY.md](SECURITY.md).
 
 ## Dokumen
 
-- [API.md](API.md) untuk agent dan script lain.
-- [SECURITY.md](SECURITY.md) untuk aturan token dan akses.
-- [BUILD-RUNTIME.md](BUILD-RUNTIME.md) untuk paket rilis.
+- [API.md](API.md): API untuk agent dan script lain.
+- [SECURITY.md](SECURITY.md): aturan token dan akses.
+- [BUILD-RUNTIME.md](BUILD-RUNTIME.md): paket rilis.
+- [CHANGELOG.md](CHANGELOG.md): riwayat versi.
 
-## Status uji
+## Versi
 
-Sudah terverifikasi di laptop Yudha, Ihsan, dan Pasha.
-Laptop Intan dan Pedro belum dipasang.
+Terbaru v1.8.2. Paket `AgentRemoteController-CLI-v1.8.2.zip`, SHA256 `294f2f1dc1de8b0b40f27cabfc0d5f8363aef8ccb03d820d4fe9953c65a4737a`. Download dari halaman Releases.
 
-## Baru di v1.7.0
-
-- Live view WebSocket `/live`, 1 sampai 15 fps, frame hanya dikirim saat layar berubah.
-- Batch action satu request: mouse, keyboard, text, keys, wait, klik elemen UI.
-- Accessibility tree Windows UI Automation, fallback Win32 bila UIA tidak tersedia.
-- Tunggu UI otomatis di sisi agent: window, elemen, atau layar stabil.
-- Client helper `connor_client.py` untuk script dan agent lain.
-
-Live view dan semua aksi kontrol butuh token valid dan session aktif.
-Detail ada di [API.md](API.md).
-
-## Baru di v1.8.2
-
-- Menu `3. Stop` dan `7. Keluar` menghentikan watchdog dulu, lalu agent,
-  menunggu keduanya benar-benar mati, dan memverifikasi tidak ada proses
-  helper tersisa dari folder ini. Folder agent jadi bisa dihapus setelah
-  keluar. PID basi yang sudah dipakai proses lain tidak ikut dibunuh.
-
-## Baru di v1.8.1
-
-- Helper Windows jalan tersembunyi. Perintah `/shell`, PowerShell UI
-  Automation, `netsh`, `taskkill`, dan proses anak watchdog tidak lagi
-  memunculkan jendela console berulang. Menu utama yang dibuka pemilik
-  tetap terlihat.
-- Endpoint success menerima alias `message` untuk `title` dan `detail`
-  untuk `evidence`.
-
-## Fitur v1.8
-
-- Task queue dengan status `queued`, `running`, `waiting_approval`, `done`,
-  `failed`, dan `stopped`.
-- Heartbeat dan live status: langkah aktif, waktu mulai, error terakhir,
-  screenshot terakhir, dan deteksi heartbeat basi lebih dari 60 detik.
-- Policy hijau, kuning, merah. Hijau jalan, kuning perlu approval, merah diblokir.
-- Approval terpisah dengan token approval dan PIN opsional. Agent tidak bisa
-  approve tugasnya sendiri. Approval kedaluwarsa otomatis.
-- Checkpoint sebelum aksi berisiko dicatat di task.
-- Watchdog mencoba satu recovery, lalu menghentikan task bila tetap basi.
-- Task tidak bisa `done` tanpa verifikasi lulus dan bukti.
-- Laporan otomatis per task: tujuan, berhasil, gagal, checkpoint, verifikasi,
-  screenshot, risiko tersisa, dan langkah berikutnya.
-- Token client bisa dibatasi scope `read`, `file`, `shell`, `gui`, `admin`.
-  Token bisa dihentikan darurat tanpa mematikan token lain.
-- Aturan perangkat dibaca dari `device-rules.json`. Contoh ada di
-  `device-rules.example.json`.
-
-API v1.7 tetap dipakai untuk kontrol laptop. Task queue v1.8 mencatat dan
-memagari pekerjaan di atas API itu.
-
-Status uji v1.8.2: test Linux lulus. Cleanup Stop/Keluar belum
-terverifikasi di Windows asli sampai dites di laptop pemilik.
-
-## Versi dan download
-
-Lihat [CHANGELOG.md](CHANGELOG.md) dan halaman Releases. Versi terbaru v1.8.2, paket `AgentRemoteController-CLI-v1.8.2.zip`, SHA256 `294f2f1dc1de8b0b40f27cabfc0d5f8363aef8ccb03d820d4fe9953c65a4737a`.
+Status uji: terverifikasi di laptop Yudha, Ihsan, dan Pasha. Laptop Intan dan Pedro belum dipasang. Test Linux v1.8.2 lulus, cleanup Stop/Keluar belum terverifikasi di Windows asli.
