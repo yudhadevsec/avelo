@@ -18,6 +18,8 @@ def load_agent(tmp_path, monkeypatch):
         ("AGENT_REMOTE_PID_FILE", "agent.pid"),
         ("AGENT_REMOTE_PAIRING_FILE", "pairing.json"),
         ("AGENT_REMOTE_CLIENTS_FILE", "clients.json"),
+        ("AGENT_REMOTE_PERMISSIONS_FILE", "permissions.json"),
+        ("AGENT_REMOTE_TASKS_FILE", "tasks.json"),
     ]:
         monkeypatch.setenv(name, str(tmp_path / fname))
     (tmp_path / "config.json").write_text(
@@ -29,9 +31,9 @@ def load_agent(tmp_path, monkeypatch):
 
 def test_version_180(tmp_path, monkeypatch):
     agent = load_agent(tmp_path, monkeypatch)
-    assert agent.VERSION == "1.9.0"
+    assert agent.VERSION == "1.9.1"
     ctl_text = (ROOT / "agentctl.py").read_text(encoding="utf-8")
-    assert 'VERSION = "1.9.0"' in ctl_text
+    assert 'VERSION = "1.9.1"' in ctl_text
 
 
 def test_batch_validation(tmp_path, monkeypatch):

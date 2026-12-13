@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
+import rbac
+
 STATUSES = {"queued", "running", "waiting_approval", "done", "failed", "stopped"}
 ITEM_STATUSES = {"pending", "running", "done", "failed", "skipped"}
 MAX_TASK_ITEMS = 500
@@ -213,10 +215,14 @@ def merge_metrics(existing, incoming) -> dict:
 
 class TaskStore:
     def __init__(self, path: Path, rules_path: Optional[Path] = None,
-                 recovery_hook: Optional[Callable[[dict, str], dict]] = None):
+                 recovery_hook: Optional[Callable[[dict, str], dict]] = None,
+                 permission_store=None):
         self.path = Path(path)
         self.rules_path = Path(rules_path) if rules_path else None
         self.recovery_hook = recovery_hook
+        # Tanpa store eksplisit, mode balanced bawaan tanpa grant.
+        self.permissions = permission_store or rbac.PermissionStore(
+            self.path.parent / "permissions.json")
         self.lock = threading.Lock()
 
     def _read(self) -> dict:
@@ -372,15 +378,26 @@ class TaskStore:
         return self._update(task_id, lambda task: task["checkpoints"].append(checkpoint))
 
     def request_approval(self, task_id: str, action, requested_by: str,
-                         expires_in_seconds: int = 900, return_token: bool = False) -> dict:
+                         expires_in_seconds: int = 900, return_token: bool = False,
+                         role: str = "operator") -> dict:
         policy = classify_action(action)
-        if policy["level"] == "red":
-            raise PermissionError(policy["reason"])
-        if policy["level"] == "green":
-            return {"ok": True, "approval_required": False, "policy": policy}
+        role = rbac.normalize_role(role)
+        kind = rbac.action_type(action)
+        verdict = self.permissions.evaluate(policy["level"], role, kind)
+        policy = {**policy, "mode": verdict["mode"], "role": role,
+                  "action_type": kind}
+        if verdict["decision"] == "blocked":
+            raise PermissionError(verdict["reason"])
+        if verdict["decision"] == "allow":
+            if (verdict.get("grant") or {}).get("scope") == "once":
+                self.permissions.consume_once(role, kind)
+            return {"ok": True, "approval_required": False, "policy": policy,
+                    "mode": verdict["mode"], "role": role, "action_type": kind,
+                    "auto_approved": bool(verdict.get("grant")),
+                    "grant": verdict.get("grant"), "reason": verdict["reason"]}
         if expires_in_seconds < 30 or expires_in_seconds > 86400:
             raise ValueError("expires_in_seconds harus 30 sampai 86400")
-        task = self.get_task(task_id)
+        task = self.get_task(task_id) if task_id else {"agent": requested_by}
         approval_token = secrets.token_urlsafe(32)
         approval = {
             "id": "approval-" + secrets.token_hex(6),
@@ -388,6 +405,10 @@ class TaskStore:
             "action": redact(json.dumps(action, ensure_ascii=False) if isinstance(action, dict) else str(action)),
             "policy": policy,
             "requested_by": str(requested_by or task.get("agent") or "unknown")[:80],
+            "role": role,
+            "action_type": kind,
+            "mode": verdict["mode"],
+            "task_goal": redact(task.get("goal") or "") if task_id else "",
             "status": "pending",
             "created_at": now_iso(),
             "expires_at_ts": time.time() + expires_in_seconds,
@@ -412,8 +433,11 @@ class TaskStore:
         result["approval_required"] = True
         return result
 
-    def decide_approval(self, approval_id: str, approval_token: str, approved: bool,
-                        decided_by: str, pin: str = "") -> dict:
+    def decide_approval(self, approval_id: str, approval_token: str, approved: bool = None,
+                        decided_by: str = "Owner", pin: str = "",
+                        decision: str = "") -> dict:
+        decision = rbac.normalize_decision(decision, approved)
+        approved = decision != "deny"
         with self.lock:
             data = self._read()
             for approval in data["approvals"]:
@@ -433,7 +457,31 @@ class TaskStore:
                 stored_pin = approval.get("pin") or data.get("approval_pin")
                 if stored_pin and not verify_pin(pin, stored_pin):
                     raise PermissionError("PIN approval tidak valid")
+                mode = self.permissions.mode()
+                if decision in {"always_allow", "always_allow_forever"} and mode == "strict":
+                    raise PermissionError(
+                        "Mode strict tidak menyediakan always allow. "
+                        "Pilih allow once atau deny.")
+                grant = None
+                if decision == "allow_once" and not approval.get("task_id"):
+                    # Approval mandiri dari aksi langsung: grant sekali
+                    # dipakai saat aksi dicoba lagi. Approval tugas
+                    # dikonsumsi keputusan itu sendiri.
+                    grant = self.permissions.grant_once(
+                        approval.get("role") or "operator",
+                        approval.get("action_type") or approval.get("action") or "")
+                elif decision == "always_allow":
+                    grant = self.permissions.grant_session(
+                        approval.get("role") or "operator",
+                        approval.get("action_type") or approval.get("action") or "")
+                elif decision == "always_allow_forever":
+                    grant = self.permissions.grant_forever(
+                        approval.get("role") or "operator",
+                        approval.get("action_type") or approval.get("action") or "",
+                        granted_by=str(decided_by or "Owner"))
                 approval["status"] = "approved" if approved else "rejected"
+                approval["decision"] = decision
+                approval["grant"] = grant
                 approval["decided_by"] = str(decided_by or "owner")[:80]
                 approval["decided_at"] = now_iso()
                 for task in data["tasks"]:
@@ -471,6 +519,21 @@ class TaskStore:
                     self._write(data)
                     return {"ok": True, "approval_id": approval_id, "approval_token": token}
         raise KeyError("Approval tidak ditemukan")
+
+    def pending_approvals(self) -> list[dict]:
+        """Approval menunggu keputusan, untuk menu CMD pemilik."""
+        now = time.time()
+        result = []
+        for approval in self.list_approvals():
+            if approval.get("status") != "pending":
+                continue
+            remaining = int(float(approval.get("expires_at_ts") or 0) - now)
+            approval["remaining_seconds"] = max(0, remaining)
+            approval["expired"] = remaining <= 0
+            approval.setdefault("role", "operator")
+            approval.setdefault("action_type", rbac.action_type(approval.get("action") or ""))
+            result.append(approval)
+        return result
 
     def list_approvals(self, task_id: str = "") -> list[dict]:
         with self.lock:

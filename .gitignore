@@ -13,3 +13,4 @@ state.json
 __pycache__/
 tasks.json
 device-rules.json
+permissions.json

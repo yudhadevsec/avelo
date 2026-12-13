@@ -159,7 +159,7 @@ def test_task_metrics_merge_and_report(tmp_path):
 
 class FakeClient:
     def connect(self):
-        return {"ok": True, "version": "1.9.0"}
+        return {"ok": True, "version": "1.9.1"}
 
     def screenshot_region(self, quality=70, region=None):
         return b"\xff\xd8jpeg"

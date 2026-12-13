@@ -20,6 +20,8 @@ def load_ctl(tmp_path, monkeypatch):
         ("AGENT_REMOTE_AUDIT_FILE", "audit.jsonl"),
         ("AGENT_REMOTE_PAIRING_FILE", "pairing.json"),
         ("AGENT_REMOTE_CLIENTS_FILE", "clients.json"),
+        ("AGENT_REMOTE_PERMISSIONS_FILE", "permissions.json"),
+        ("AGENT_REMOTE_TASKS_FILE", "tasks.json"),
     ]:
         monkeypatch.setenv(name, str(tmp_path / fname))
     (tmp_path / "config.json").write_text(json.dumps(
@@ -108,7 +110,8 @@ def test_menu_header_and_choices(tmp_path, monkeypatch, capsys):
     assert "100.64.1.2:8765" in out
     assert "Admin: ya" in out
     for label in ["1. Start", "2. Status", "3. Stop", "4. Pairing",
-                  "5. Logs", "6. Rotate Token", "7. Keluar"]:
+                  "5. Logs", "6. Rotate Token", "7. Keluar",
+                  "8. Settings", "9. Approval"]:
         assert label in out
     assert "Muse" not in out and "Connor" not in out
 

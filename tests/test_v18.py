@@ -153,6 +153,7 @@ def load_agent(tmp_path, monkeypatch):
         ("AGENT_REMOTE_CLIENTS_FILE", "clients.json"),
         ("AGENT_REMOTE_TASKS_FILE", "tasks.json"),
         ("AGENT_REMOTE_DEVICE_RULES_FILE", "device-rules.json"),
+        ("AGENT_REMOTE_PERMISSIONS_FILE", "permissions.json"),
     ]:
         monkeypatch.setenv(name, str(tmp_path / fname))
     (tmp_path / "config.json").write_text(
@@ -166,7 +167,7 @@ def load_agent(tmp_path, monkeypatch):
 
 def test_api_task_flow_and_emergency_stop(tmp_path, monkeypatch):
     agent = load_agent(tmp_path, monkeypatch)
-    assert agent.VERSION == "1.9.0"
+    assert agent.VERSION == "1.9.1"
     from fastapi.testclient import TestClient
     client = TestClient(agent.app)
     headers = {"Authorization": "Bearer test-token", "X-Agent-Name": "Connor",

@@ -36,10 +36,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+import rbac
 import task_engine
 import ui_automation
 
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 BASE_DIR = Path(__file__).resolve().parent
 IS_WINDOWS = platform.system() == "Windows"
 STARTED_AT = time.time()
@@ -75,6 +76,8 @@ PAIRING_FILE = Path(os.environ.get("AGENT_REMOTE_PAIRING_FILE", BASE_DIR / "pair
 CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clients.json"))
 TASKS_FILE = Path(os.environ.get("AGENT_REMOTE_TASKS_FILE", BASE_DIR / "tasks.json"))
 DEVICE_RULES_FILE = Path(os.environ.get("AGENT_REMOTE_DEVICE_RULES_FILE", BASE_DIR / "device-rules.json"))
+PERMISSIONS_FILE = Path(os.environ.get("AGENT_REMOTE_PERMISSIONS_FILE", BASE_DIR / "permissions.json"))
+PERMISSION_STORE = rbac.PermissionStore(PERMISSIONS_FILE)
 
 DEFAULT_CONFIG = {
     "owner_label": "",
@@ -389,7 +392,8 @@ def _client_token_ok(supplied: str) -> bool:
 
 def _auth_record(supplied: Optional[str]):
     if supplied and secrets.compare_digest(supplied, AGENT_TOKEN):
-        return {"name": "Owner", "kind": "master", "scopes": sorted(task_engine.SCOPES)}
+        return {"name": "Owner", "kind": "master", "role": "owner",
+                "scopes": sorted(task_engine.SCOPES)}
     if supplied:
         client = _client_record(supplied)
         if client:
@@ -397,8 +401,15 @@ def _auth_record(supplied: Optional[str]):
                 scopes = task_engine.normalize_scopes(client.get("scopes"))
             except ValueError:
                 scopes = ["read"]
+            try:
+                role = rbac.normalize_role(client.get("role"))
+            except ValueError:
+                role = "viewer"
+            # Scope lama tidak boleh melewati batas role.
+            scopes = [item for item in scopes
+                      if item in rbac.ROLE_MAX_SCOPES[role]]
             return {"name": client.get("name") or "client", "kind": "client",
-                    "id": client.get("id") or "", "scopes": scopes}
+                    "id": client.get("id") or "", "role": role, "scopes": scopes}
     return None
 
 
@@ -436,6 +447,98 @@ def require_scope(scope: str):
             raise HTTPException(status_code=403, detail="Token tidak punya scope %s." % scope)
         return auth
     return dependency
+
+
+def require_capability(capability: str):
+    def dependency(auth: dict = Depends(require_auth)):
+        if not rbac.role_can(auth.get("role"), capability):
+            raise HTTPException(
+                status_code=403,
+                detail="Role %s tidak boleh %s." % (auth.get("role"), capability))
+        return auth
+    return dependency
+
+
+def require_capability_scope(capability: str, scope: str):
+    def dependency(auth: dict = Depends(require_auth)):
+        if not rbac.role_can(auth.get("role"), capability):
+            raise HTTPException(
+                status_code=403,
+                detail="Role %s tidak boleh %s." % (auth.get("role"), capability))
+        if not task_engine.has_scope(auth.get("scopes"), scope):
+            raise HTTPException(status_code=403,
+                                detail="Token tidak punya scope %s." % scope)
+        return auth
+    return dependency
+
+
+def _is_owner_or_admin(auth: dict) -> bool:
+    return (auth.get("role") == "owner"
+            or task_engine.has_scope(auth.get("scopes"), "admin"))
+
+
+def require_owner_or_admin(auth: dict = Depends(require_auth)):
+    if not _is_owner_or_admin(auth):
+        raise HTTPException(status_code=403,
+                            detail="Hanya owner atau token admin yang boleh.")
+    return auth
+
+
+def _loopback_master(request: Request, authorization) -> bool:
+    supplied = authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else None
+    return (_client_ip(request) in ("127.0.0.1", "::1", "localhost", "testclient")
+            and bool(supplied) and secrets.compare_digest(supplied, AGENT_TOKEN))
+
+
+def enforce_permission(action, auth: dict, agent_name: str, task_label: str,
+                       source: str) -> None:
+    """Pagar mode izin untuk aksi kontrol langsung.
+
+    Owner dengan token master bebas. Client operator mengikuti mode:
+    strict dan balanced meminta approval untuk aksi kuning, free bebas,
+    merah diblokir kecuali strict yang meminta approval pemilik.
+    Approval dibuat sebagai approval mandiri dan diputuskan di menu CMD.
+    """
+    if not auth or auth.get("role") == "owner":
+        return
+    policy = task_engine.classify_action(action)
+    kind = rbac.action_type(action)
+    verdict = PERMISSION_STORE.evaluate(policy["level"], auth.get("role"), kind)
+    if verdict["decision"] == "allow":
+        if (verdict.get("grant") or {}).get("scope") == "once":
+            PERMISSION_STORE.consume_once(auth.get("role"), kind)
+        if verdict.get("grant") or verdict["mode"] == "free":
+            audit("permission.allow", agent_name, task_label, source,
+                  "mode=%s role=%s action_type=%s level=%s" % (
+                      verdict["mode"], auth.get("role"), kind, policy["level"]))
+        return
+    if verdict["decision"] == "blocked":
+        audit("permission.blocked", agent_name, task_label, source,
+              "mode=%s role=%s action_type=%s level=%s" % (
+                  verdict["mode"], auth.get("role"), kind, policy["level"]),
+              result="blocked")
+        raise HTTPException(status_code=403, detail={
+            "ok": False, "error": "permission_blocked",
+            "message": verdict["reason"], "mode": verdict["mode"],
+            "role": auth.get("role"), "action_type": kind,
+            "level": policy["level"]})
+    approval = TASK_STORE.request_approval(
+        "", action, requested_by=agent_name, role=auth.get("role"))
+    audit("permission.approval_required", agent_name, task_label, source,
+          "mode=%s role=%s action_type=%s approval=%s" % (
+              verdict["mode"], auth.get("role"), kind, approval.get("id")),
+          result="waiting_approval")
+    raise HTTPException(status_code=403, detail={
+        "ok": False, "error": "approval_required",
+        "message": "Aksi perlu persetujuan pemilik di menu CMD Avelo.",
+        "approval_id": approval.get("id"), "mode": verdict["mode"],
+        "role": auth.get("role"), "action_type": kind,
+        "level": policy["level"]})
+
+
+def _enforce_session(action, session: dict) -> None:
+    enforce_permission(action, session.get("auth") or {}, session["agent"],
+                       session["task"], session["source"])
 
 
 # Session lock: satu agent dalam satu waktu.
@@ -553,7 +656,12 @@ def require_session(
 
 def require_session_scope(scope: str):
     def dependency(session: dict = Depends(require_session)):
-        if not task_engine.has_scope((session.get("auth") or {}).get("scopes"), scope):
+        auth = session.get("auth") or {}
+        if not rbac.role_can(auth.get("role"), scope):
+            raise HTTPException(
+                status_code=403,
+                detail="Role %s tidak boleh %s." % (auth.get("role"), scope))
+        if not task_engine.has_scope(auth.get("scopes"), scope):
             raise HTTPException(status_code=403, detail="Token tidak punya scope %s." % scope)
         return session
     return dependency
@@ -858,9 +966,9 @@ def read_metrics() -> dict:
 
 
 OCR_NOT_AVAILABLE = (
-    "OCR lokal belum tersedia di bundle Avelo v1.9. "
+    "OCR lokal belum tersedia di bundle Avelo v1.9.1. "
     "Tidak ada mesin OCR offline tanpa installer terpisah di paket ini. "
-    "Fitur klik teks turun ke v1.9.1. Endpoint ini tidak menebak posisi teks. Gunakan screenshot wilayah dan "
+    "Fitur klik teks menunggu mesin OCR offline yang bersih. Endpoint ini tidak menebak posisi teks. Gunakan screenshot wilayah dan "
     "klik koordinat, atau klik elemen UI Automation."
 )
 
@@ -1151,7 +1259,7 @@ def inventory() -> dict:
     }
 
 
-TASK_STORE = task_engine.TaskStore(TASKS_FILE, DEVICE_RULES_FILE)
+TASK_STORE = task_engine.TaskStore(TASKS_FILE, DEVICE_RULES_FILE, permission_store=PERMISSION_STORE)
 
 app = FastAPI(title="Avelo", version=VERSION, docs_url=None, redoc_url=None)
 app.add_middleware(
@@ -1177,6 +1285,7 @@ PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 class PairCreateRequest(BaseModel):
     minutes: int = Field(default=5, ge=1, le=15)
     scopes: Optional[list[str]] = None
+    role: str = Field(default="operator", max_length=20)
 
 
 @app.post("/pair/create")
@@ -1190,7 +1299,8 @@ def pair_create(req: PairCreateRequest, request: Request,
             or not secrets.compare_digest(supplied, AGENT_TOKEN):
         raise HTTPException(status_code=401, detail="Pairing hanya bisa dibuat dari laptop ini.")
     try:
-        scopes = task_engine.normalize_scopes(req.scopes)
+        role = rbac.normalize_role(req.role)
+        scopes = rbac.scopes_for_role(role, req.scopes)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     raw = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
@@ -1205,9 +1315,12 @@ def pair_create(req: PairCreateRequest, request: Request,
             "attempts": 0,
             "max_attempts": 5,
             "scopes": scopes,
+            "role": role,
         })
-    audit("pair.create", "Owner", "pairing", client_ip)
-    return {"ok": True, "code": code, "expires_in_minutes": req.minutes}
+    audit("pair.create", "Owner", "pairing", client_ip,
+          "role=%s scopes=%s" % (role, ",".join(scopes)))
+    return {"ok": True, "code": code, "expires_in_minutes": req.minutes,
+            "role": role, "scopes": scopes}
 
 
 @app.post("/pair/redeem")
@@ -1252,19 +1365,24 @@ def pair_redeem(req: PairRedeemRequest, request: Request):
             "id": "client-" + secrets.token_hex(6),
             "name": (req.client_name or "client").strip()[:80],
             "token_hash": _token_hash(token),
-            "scopes": task_engine.normalize_scopes(pairing.get("scopes")),
+            "role": rbac.normalize_role(pairing.get("role")),
+            "scopes": rbac.scopes_for_role(
+                pairing.get("role"), pairing.get("scopes")),
             "disabled": False,
             "created_at": _now_iso(),
             "source_ip": client_ip,
         })
         _write_json_file(CLIENTS_FILE, {"clients": clients})
     PAIR_LIMITER.clear(client_ip)
-    audit("pair.redeem", req.client_name or "client", "pairing", client_ip)
-    return {"ok": True, "token": token, "hostname": platform.node(), "version": VERSION, "scopes": clients[-1]["scopes"], "client_id": clients[-1]["id"]}
+    audit("pair.redeem", req.client_name or "client", "pairing", client_ip,
+          "role=%s" % clients[-1]["role"])
+    return {"ok": True, "token": token, "hostname": platform.node(), "version": VERSION,
+            "role": clients[-1]["role"], "scopes": clients[-1]["scopes"],
+            "client_id": clients[-1]["id"]}
 
 
 @app.get("/health")
-def health(auth: bool = Depends(require_auth)):
+def health(auth: dict = Depends(require_capability("status"))):
     return {
         "ok": True,
         "version": VERSION,
@@ -1275,7 +1393,7 @@ def health(auth: bool = Depends(require_auth)):
 
 
 @app.get("/status")
-def status(auth: bool = Depends(require_auth)):
+def status(auth: dict = Depends(require_capability("status"))):
     with _session_lock:
         _expire_session_locked()
         session = _session_view(_session_active)
@@ -1306,28 +1424,31 @@ def status(auth: bool = Depends(require_auth)):
         "allowed_roots": [str(path) for path in ALLOWED_ROOTS],
         "windows_features_available": IS_WINDOWS,
         "session": session,
+        "role": auth.get("role"),
+        "permission_mode": PERMISSION_STORE.mode(),
+        "pending_approvals": len(TASK_STORE.pending_approvals()),
         "tasks": TASK_STORE.live_status(),
         "warning": warning,
     }
 
 
 @app.get("/inventory")
-def get_inventory(auth: bool = Depends(require_auth)):
+def get_inventory(auth: dict = Depends(require_capability("inventory"))):
     return {"ok": True, "inventory": inventory()}
 
 
 @app.get("/processes")
-def get_processes(limit: int = 100, auth: bool = Depends(require_auth)):
+def get_processes(limit: int = 100, auth: dict = Depends(require_capability("inventory"))):
     return {"ok": True, "processes": list_processes(limit=limit)}
 
 
 @app.get("/services")
-def get_services(limit: int = 100, auth: bool = Depends(require_auth)):
+def get_services(limit: int = 100, auth: dict = Depends(require_capability("inventory"))):
     return {"ok": True, "services": list_services(limit=limit)}
 
 
 @app.get("/update-check")
-def update_check(auth: bool = Depends(require_auth)):
+def update_check(auth: dict = Depends(require_capability("inventory"))):
     latest = VERSION
     version_file = BASE_DIR.parent / "VERSION"
     try:
@@ -1351,7 +1472,9 @@ def update_check(auth: bool = Depends(require_auth)):
 @app.get("/screenshot")
 def screenshot(quality: int = 70, x: Optional[int] = None, y: Optional[int] = None,
                width: Optional[int] = None, height: Optional[int] = None,
-               auth: dict = Depends(require_scope("read"))):
+               auth: dict = Depends(require_capability("screenshot"))):
+    if not task_engine.has_scope(auth.get("scopes"), "read"):
+        raise HTTPException(status_code=403, detail="Token tidak punya scope read.")
     region = None
     if any(value is not None for value in (x, y, width, height)):
         region = {"x": x, "y": y, "width": width, "height": height}
@@ -1383,8 +1506,12 @@ def session_claim(
     request: Request,
     x_agent_name: Optional[str] = Header(default=None),
     x_agent_task: Optional[str] = Header(default=None),
-    auth: bool = Depends(require_auth),
+    auth: dict = Depends(require_auth),
 ):
+    if not rbac.role_can(auth.get("role"), "gui"):
+        raise HTTPException(
+            status_code=403,
+            detail="Role %s tidak boleh claim session kontrol." % auth.get("role"))
     global _session_active
     header_name, header_task = _identity(x_agent_name, x_agent_task)
     name = (req.agent or "").strip() or header_name
@@ -1478,7 +1605,7 @@ def session_heartbeat(
 
 
 @app.get("/sessions")
-def sessions(auth: bool = Depends(require_auth)):
+def sessions(auth: dict = Depends(require_capability("inventory"))):
     with _session_lock:
         _expire_session_locked()
         return {"ok": True, "active": _session_view(_session_active), "history": list(reversed(_session_history)), "queue": []}
@@ -1548,6 +1675,7 @@ def do_keyboard(req: KeyboardRequest) -> dict:
 
 @app.post("/mouse")
 def mouse(req: MouseRequest, session: dict = Depends(require_session_scope("gui"))):
+    _enforce_session({"type": "mouse"}, session)
     try:
         result = do_mouse(req)
     except HTTPException:
@@ -1560,6 +1688,7 @@ def mouse(req: MouseRequest, session: dict = Depends(require_session_scope("gui"
 
 @app.post("/keyboard")
 def keyboard(req: KeyboardRequest, session: dict = Depends(require_session_scope("gui"))):
+    _enforce_session({"type": "keyboard"}, session)
     try:
         result = do_keyboard(req)
     except HTTPException:
@@ -1724,6 +1853,7 @@ def execute_batch(actions: list[dict], stop_on_error: bool = True) -> dict:
 
 @app.post("/actions/batch")
 def actions_batch(req: BatchRequest, session: dict = Depends(require_session_scope("gui"))):
+    _enforce_session({"type": "batch"}, session)
     try:
         result = execute_batch(req.actions, stop_on_error=req.stop_on_error)
     except ValueError as exc:
@@ -1767,6 +1897,7 @@ def ui_find(req: UiQueryRequest, session: dict = Depends(require_session_scope("
 
 @app.post("/ui/click")
 def ui_click(req: UiQueryRequest, session: dict = Depends(require_session_scope("gui"))):
+    _enforce_session({"type": "ui.click"}, session)
     try:
         result = _click_element(req.model_dump(exclude_none=True))
     except HTTPException:
@@ -1780,6 +1911,7 @@ def ui_click(req: UiQueryRequest, session: dict = Depends(require_session_scope(
 
 @app.post("/ui/set-value")
 def ui_set_value(req: UiQueryRequest, session: dict = Depends(require_session_scope("gui"))):
+    _enforce_session({"type": "ui.set-value"}, session)
     if req.value is None:
         raise HTTPException(status_code=400, detail="value wajib diisi")
     try:
@@ -1794,6 +1926,7 @@ def ui_set_value(req: UiQueryRequest, session: dict = Depends(require_session_sc
 
 @app.post("/ui/invoke")
 def ui_invoke(req: UiQueryRequest, session: dict = Depends(require_session_scope("gui"))):
+    _enforce_session({"type": "ui.invoke"}, session)
     try:
         result = ui_automation.invoke_element(req.model_dump(exclude_none=True))
     except Exception as exc:
@@ -1819,7 +1952,7 @@ def ui_wait(req: UiWaitRequest, session: dict = Depends(require_session_scope("g
 
 @app.post("/ui/find-text")
 def ui_find_text(req: FindTextRequest, session: dict = Depends(require_session_scope("gui"))):
-    # OCR lokal belum ada di bundle v1.9. Jawab jujur, jangan menebak.
+    # OCR lokal belum ada di bundle v1.9.1. Jawab jujur, jangan menebak.
     raise HTTPException(status_code=501, detail=OCR_NOT_AVAILABLE)
 
 
@@ -1830,6 +1963,7 @@ def ui_click_text(req: FindTextRequest, session: dict = Depends(require_session_
 
 @app.post("/shell")
 def shell(req: ShellRequest, session: dict = Depends(require_session_scope("shell"))):
+    _enforce_session({"type": "shell", "command": req.command}, session)
     lowered = req.command.strip().lower()
     for blocked in BLOCKED_SHELL:
         if blocked in lowered:
@@ -1857,6 +1991,7 @@ def shell(req: ShellRequest, session: dict = Depends(require_session_scope("shel
 
 @app.post("/apps/launch")
 def launch(req: LaunchRequest, session: dict = Depends(require_session_scope("gui"))):
+    _enforce_session({"type": "apps.launch", "name": req.name}, session)
     try:
         if IS_WINDOWS:
             subprocess.Popen(
@@ -1876,6 +2011,7 @@ def launch(req: LaunchRequest, session: dict = Depends(require_session_scope("gu
 
 @app.post("/processes/kill")
 def kill_process(req: ProcessKillRequest, session: dict = Depends(require_session_scope("admin"))):
+    _enforce_session({"type": "processes.kill"}, session)
     if req.pid in {os.getpid(), os.getppid(), 0, 1, 4}:
         raise HTTPException(status_code=403, detail="PID ini dilindungi.")
     if IS_WINDOWS:
@@ -1890,6 +2026,8 @@ def kill_process(req: ProcessKillRequest, session: dict = Depends(require_sessio
 
 @app.post("/services/control")
 def control_service(req: ServiceControlRequest, session: dict = Depends(require_session_scope("admin"))):
+    _enforce_session({"type": "services.control",
+                      "command": "%s service %s" % (req.action, req.name)}, session)
     if not re.fullmatch(r"[A-Za-z0-9_.@\- ]+", req.name):
         raise HTTPException(status_code=400, detail="Nama service tidak valid.")
     if IS_WINDOWS:
@@ -1915,7 +2053,7 @@ def control_service(req: ServiceControlRequest, session: dict = Depends(require_
 
 
 @app.post("/network/diagnose")
-def network_diagnose(req: NetworkDiagnoseRequest, auth: bool = Depends(require_auth)):
+def network_diagnose(req: NetworkDiagnoseRequest, auth: dict = Depends(require_capability("inventory"))):
     result = {
         "ok": True,
         "hostname": platform.node(),
@@ -1955,7 +2093,7 @@ def _resolve_inside_root(path_str: str) -> Path:
 
 
 @app.get("/files")
-def list_files(path: str = "", auth: dict = Depends(require_scope("file"))):
+def list_files(path: str = "", auth: dict = Depends(require_capability_scope("file", "file"))):
     target = _resolve_inside_root(path or str(ALLOWED_ROOTS[0]))
     if not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
@@ -1978,7 +2116,7 @@ def list_files(path: str = "", auth: dict = Depends(require_scope("file"))):
 
 
 @app.get("/files/download")
-def download_file(path: str, request: Request, auth: dict = Depends(require_scope("file"))):
+def download_file(path: str, request: Request, auth: dict = Depends(require_capability_scope("file", "file"))):
     target = _resolve_inside_root(path)
     if not target.is_file():
         raise HTTPException(status_code=404, detail="File not found")
@@ -1992,6 +2130,7 @@ def download_file(path: str, request: Request, auth: dict = Depends(require_scop
 
 @app.post("/files/upload")
 async def upload_file(path: str = "", file: UploadFile = File(...), session: dict = Depends(require_session_scope("file"))):
+    _enforce_session({"type": "files.upload"}, session)
     target_dir = _resolve_inside_root(path or str(ALLOWED_ROOTS[0]))
     if not target_dir.is_dir():
         raise HTTPException(status_code=400, detail="Upload target must be a directory inside an allowed root")
@@ -2017,6 +2156,7 @@ async def upload_file(path: str = "", file: UploadFile = File(...), session: dic
 
 @app.post("/agent/stop")
 def stop_agent(session: dict = Depends(require_session_scope("admin"))):
+    _enforce_session({"type": "agent.stop"}, session)
     audit("agent.stop", session["agent"], session["task"], session["source"])
 
     def shutdown():
@@ -2104,10 +2244,21 @@ class ApprovalRequest(BaseModel):
 
 
 class ApprovalDecisionRequest(BaseModel):
-    approval_token: str = Field(max_length=200)
-    approved: bool
+    approval_token: str = Field(default="", max_length=200)
+    approved: Optional[bool] = None
+    decision: str = Field(default="", max_length=40)
     decided_by: str = Field(default="Owner", max_length=80)
     pin: str = Field(default="", max_length=100)
+
+
+class SettingsModeRequest(BaseModel):
+    mode: str = Field(max_length=20)
+
+
+class SettingsRevokeRequest(BaseModel):
+    role: str = Field(default="", max_length=20)
+    action_type: str = Field(default="", max_length=80)
+    all: bool = False
 
 
 class ApprovalPinRequest(BaseModel):
@@ -2136,19 +2287,19 @@ def _task_error(exc: Exception):
 
 
 @app.get("/tasks/live-status")
-def tasks_live_status(auth: dict = Depends(require_scope("read"))):
+def tasks_live_status(auth: dict = Depends(require_capability_scope("task_read", "read"))):
     return {"ok": True, **TASK_STORE.live_status()}
 
 
 @app.get("/tasks")
-def tasks_list(status: str = "", auth: dict = Depends(require_scope("read"))):
+def tasks_list(status: str = "", auth: dict = Depends(require_capability_scope("task_read", "read"))):
     return {"ok": True, "tasks": TASK_STORE.list_tasks(status)}
 
 
 @app.post("/tasks")
 def tasks_create(req: TaskCreateRequest, request: Request,
                  x_agent_name: Optional[str] = Header(default=None),
-                 auth: dict = Depends(require_scope("read"))):
+                 auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         task = TASK_STORE.create_task(
             req.goal, req.target, req.timeout_seconds, req.completion_condition,
@@ -2162,7 +2313,7 @@ def tasks_create(req: TaskCreateRequest, request: Request,
 
 
 @app.get("/tasks/{task_id}")
-def tasks_get(task_id: str, auth: dict = Depends(require_scope("read"))):
+def tasks_get(task_id: str, auth: dict = Depends(require_capability_scope("task_read", "read"))):
     try:
         return {"ok": True, "task": TASK_STORE.get_task(task_id)}
     except Exception as exc:
@@ -2171,7 +2322,7 @@ def tasks_get(task_id: str, auth: dict = Depends(require_scope("read"))):
 
 @app.post("/tasks/{task_id}/items")
 def tasks_set_items(task_id: str, req: TaskItemsRequest,
-                    auth: dict = Depends(require_scope("read"))):
+                    auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         return {"ok": True, "task": TASK_STORE.set_items(task_id, req.items)}
     except Exception as exc:
@@ -2180,7 +2331,7 @@ def tasks_set_items(task_id: str, req: TaskItemsRequest,
 
 @app.post("/tasks/{task_id}/items/{item_id}")
 def tasks_update_item(task_id: str, item_id: str, req: TaskItemUpdateRequest,
-                      auth: dict = Depends(require_scope("read"))):
+                      auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         return {"ok": True, "task": TASK_STORE.update_item(
             task_id, item_id, req.status, req.evidence)}
@@ -2190,7 +2341,7 @@ def tasks_update_item(task_id: str, item_id: str, req: TaskItemUpdateRequest,
 
 @app.post("/tasks/{task_id}/metrics")
 def tasks_record_metrics(task_id: str, req: TaskMetricsRequest,
-                         auth: dict = Depends(require_scope("read"))):
+                         auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         return {"ok": True, "task": TASK_STORE.record_metrics(task_id, req.metrics)}
     except Exception as exc:
@@ -2198,7 +2349,7 @@ def tasks_record_metrics(task_id: str, req: TaskMetricsRequest,
 
 
 @app.post("/tasks/{task_id}/start")
-def tasks_start(task_id: str, auth: dict = Depends(require_scope("read"))):
+def tasks_start(task_id: str, auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         return {"ok": True, "task": TASK_STORE.start_task(task_id)}
     except Exception as exc:
@@ -2207,7 +2358,7 @@ def tasks_start(task_id: str, auth: dict = Depends(require_scope("read"))):
 
 @app.post("/tasks/{task_id}/heartbeat")
 def tasks_heartbeat(task_id: str, req: TaskHeartbeatRequest,
-                    auth: dict = Depends(require_scope("read"))):
+                    auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         return {"ok": True, "task": TASK_STORE.heartbeat(
             task_id, req.active_step, req.last_error, req.screenshot, req.step_timeout_seconds)}
@@ -2216,7 +2367,7 @@ def tasks_heartbeat(task_id: str, req: TaskHeartbeatRequest,
 
 
 @app.post("/tasks/{task_id}/success")
-def tasks_success(task_id: str, req: TaskNoteRequest, auth: dict = Depends(require_scope("read"))):
+def tasks_success(task_id: str, req: TaskNoteRequest, auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         return {"ok": True, "task": TASK_STORE.add_success(task_id, req.resolved_title, req.resolved_evidence)}
     except Exception as exc:
@@ -2224,7 +2375,7 @@ def tasks_success(task_id: str, req: TaskNoteRequest, auth: dict = Depends(requi
 
 
 @app.post("/tasks/{task_id}/failure")
-def tasks_failure(task_id: str, req: TaskNoteRequest, auth: dict = Depends(require_scope("read"))):
+def tasks_failure(task_id: str, req: TaskNoteRequest, auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         return {"ok": True, "task": TASK_STORE.add_failure(task_id, req.resolved_title, req.cause or req.resolved_evidence)}
     except Exception as exc:
@@ -2233,7 +2384,7 @@ def tasks_failure(task_id: str, req: TaskNoteRequest, auth: dict = Depends(requi
 
 @app.post("/tasks/{task_id}/checkpoint")
 def tasks_checkpoint(task_id: str, req: CheckpointRequest,
-                     auth: dict = Depends(require_scope("admin"))):
+                     auth: dict = Depends(require_capability_scope("admin", "admin"))):
     try:
         return {"ok": True, "task": TASK_STORE.add_checkpoint(
             task_id, req.name, req.kind, req.detail, req.ok)}
@@ -2244,20 +2395,23 @@ def tasks_checkpoint(task_id: str, req: CheckpointRequest,
 @app.post("/tasks/{task_id}/approvals")
 def tasks_request_approval(task_id: str, req: ApprovalRequest, request: Request,
                            x_agent_name: Optional[str] = Header(default=None),
-                           auth: dict = Depends(require_scope("read"))):
+                           auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         result = TASK_STORE.request_approval(
             task_id, req.action, req.requested_by or x_agent_name or auth.get("name") or "unknown",
-            req.expires_in_seconds)
+            req.expires_in_seconds, role=auth.get("role"))
     except Exception as exc:
         _task_error(exc)
     audit("task.approval.request", req.requested_by or x_agent_name or "unknown",
-          task_id, _client_ip(request), str(result.get("policy")))
+          task_id, _client_ip(request),
+          "role=%s mode=%s action_type=%s required=%s" % (
+              auth.get("role"), result.get("mode") or PERMISSION_STORE.mode(),
+              result.get("action_type"), result.get("approval_required")))
     return {"ok": True, **result}
 
 
 @app.get("/tasks/{task_id}/approvals")
-def tasks_list_approvals(task_id: str, auth: dict = Depends(require_scope("read"))):
+def tasks_list_approvals(task_id: str, auth: dict = Depends(require_capability_scope("task_read", "read"))):
     return {"ok": True, "approvals": TASK_STORE.list_approvals(task_id)}
 
 
@@ -2267,11 +2421,126 @@ def approvals_decide(approval_id: str, req: ApprovalDecisionRequest, request: Re
     # Token executor tidak cukup, dan nama peminta tidak boleh jadi penentu.
     try:
         result = TASK_STORE.decide_approval(
-            approval_id, req.approval_token, req.approved, req.decided_by, req.pin)
+            approval_id, req.approval_token, req.approved, req.decided_by,
+            req.pin, decision=req.decision)
     except Exception as exc:
         _task_error(exc)
-    audit("task.approval.decide", req.decided_by, approval_id, _client_ip(request), result["status"])
+    audit("task.approval.decide", req.decided_by, approval_id, _client_ip(request),
+          "decision=%s role=%s action_type=%s" % (
+              result.get("decision"), result.get("role"),
+              result.get("action_type")),
+          result=result["status"])
     return {"ok": True, "approval": result}
+
+
+@app.get("/settings")
+def settings_get(auth: dict = Depends(require_owner_or_admin)):
+    return {"ok": True, **PERMISSION_STORE.settings()}
+
+
+@app.post("/settings/mode")
+def settings_mode(req: SettingsModeRequest, request: Request,
+                  authorization: Optional[str] = Header(default=None)):
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Mode izin hanya bisa diubah pemilik dari laptop ini.")
+    try:
+        result = PERMISSION_STORE.set_mode(req.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit("settings.mode", "Owner", "settings", _client_ip(request),
+          "mode=%s" % result["mode"])
+    return {"ok": True, **result}
+
+
+@app.post("/settings/revoke-forever")
+def settings_revoke_forever(req: SettingsRevokeRequest, request: Request,
+                            authorization: Optional[str] = Header(default=None)):
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Izin forever hanya bisa dicabut pemilik dari laptop ini.")
+    try:
+        result = PERMISSION_STORE.revoke_forever(
+            "" if req.all else req.role, "" if req.all else req.action_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit("settings.revoke_forever", "Owner", "settings", _client_ip(request),
+          "role=%s action_type=%s removed=%s" % (
+              req.role, req.action_type, result["removed"]))
+    return result
+
+
+@app.post("/settings/clear-session")
+def settings_clear_session(request: Request,
+                           authorization: Optional[str] = Header(default=None)):
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Izin session hanya bisa dibersihkan pemilik dari laptop ini.")
+    result = PERMISSION_STORE.clear_session_grants()
+    audit("settings.clear_session", "Owner", "settings", _client_ip(request),
+          "removed=%s" % result["removed"])
+    return result
+
+
+@app.get("/approvals/pending")
+def approvals_pending(request: Request,
+                      authorization: Optional[str] = Header(default=None)):
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Daftar approval hanya untuk pemilik dari laptop ini.")
+    return {"ok": True, "mode": PERMISSION_STORE.mode(),
+            "approvals": TASK_STORE.pending_approvals()}
+
+
+@app.post("/approvals/{approval_id}/decide-local")
+def approvals_decide_local(approval_id: str, req: ApprovalDecisionRequest,
+                           request: Request,
+                           authorization: Optional[str] = Header(default=None)):
+    """Keputusan dari menu CMD pemilik di laptop ini.
+
+    Loopback plus token master adalah bukti pemilik. Approval token
+    dirotasi internal, tidak pernah keluar dari agent.
+    """
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Keputusan lokal hanya untuk pemilik dari laptop ini.")
+    try:
+        rotated = TASK_STORE.rotate_approval_token(approval_id)
+        result = TASK_STORE.decide_approval(
+            approval_id, rotated["approval_token"], req.approved,
+            req.decided_by or "Owner", req.pin, decision=req.decision)
+    except Exception as exc:
+        _task_error(exc)
+    audit("task.approval.decide", req.decided_by or "Owner", approval_id,
+          _client_ip(request),
+          "decision=%s role=%s action_type=%s via=menu" % (
+              result.get("decision"), result.get("role"),
+              result.get("action_type")),
+          result=result["status"])
+    return {"ok": True, "approval": result,
+            "settings": PERMISSION_STORE.settings()}
+
+
+@app.get("/audit")
+def audit_list(limit: int = 100,
+               auth: dict = Depends(require_capability("audit"))):
+    limit = max(1, min(int(limit or 100), 1000))
+    entries = []
+    try:
+        lines = AUDIT_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines[-limit:]:
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            continue
+    return {"ok": True, "entries": entries}
 
 
 @app.post("/approvals/{approval_id}/token")
@@ -2303,7 +2572,7 @@ def approval_pin(req: ApprovalPinRequest, request: Request,
 
 
 @app.post("/tasks/{task_id}/verify")
-def tasks_verify(task_id: str, req: VerifyRequest, auth: dict = Depends(require_scope("read"))):
+def tasks_verify(task_id: str, req: VerifyRequest, auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         return {"ok": True, "task": TASK_STORE.verify_task(task_id, req.passed, req.evidence, req.method)}
     except Exception as exc:
@@ -2311,7 +2580,7 @@ def tasks_verify(task_id: str, req: VerifyRequest, auth: dict = Depends(require_
 
 
 @app.post("/tasks/{task_id}/complete")
-def tasks_complete(task_id: str, req: TaskFinishRequest, auth: dict = Depends(require_scope("read"))):
+def tasks_complete(task_id: str, req: TaskFinishRequest, auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         task = TASK_STORE.complete_task(task_id, req.remaining_risk, req.next_step, req.screenshot_after)
     except Exception as exc:
@@ -2320,7 +2589,7 @@ def tasks_complete(task_id: str, req: TaskFinishRequest, auth: dict = Depends(re
 
 
 @app.post("/tasks/{task_id}/fail")
-def tasks_fail(task_id: str, req: TaskFinishRequest, auth: dict = Depends(require_scope("read"))):
+def tasks_fail(task_id: str, req: TaskFinishRequest, auth: dict = Depends(require_capability_scope("task_write", "read"))):
     try:
         task = TASK_STORE.finish_task(task_id, "failed", req.cause, req.remaining_risk,
                                       req.next_step, req.screenshot_after)
@@ -2330,7 +2599,7 @@ def tasks_fail(task_id: str, req: TaskFinishRequest, auth: dict = Depends(requir
 
 
 @app.post("/tasks/{task_id}/stop")
-def tasks_stop(task_id: str, req: TaskFinishRequest, auth: dict = Depends(require_scope("admin"))):
+def tasks_stop(task_id: str, req: TaskFinishRequest, auth: dict = Depends(require_capability_scope("admin", "admin"))):
     try:
         task = TASK_STORE.finish_task(task_id, "stopped", req.cause or "Dihentikan pemilik",
                                       req.remaining_risk, req.next_step, req.screenshot_after)
@@ -2340,7 +2609,7 @@ def tasks_stop(task_id: str, req: TaskFinishRequest, auth: dict = Depends(requir
 
 
 @app.get("/tasks/{task_id}/report")
-def tasks_report(task_id: str, auth: dict = Depends(require_scope("read"))):
+def tasks_report(task_id: str, auth: dict = Depends(require_capability_scope("task_read", "read"))):
     try:
         return {"ok": True, **TASK_STORE.report(task_id)}
     except Exception as exc:
@@ -2348,30 +2617,35 @@ def tasks_report(task_id: str, auth: dict = Depends(require_scope("read"))):
 
 
 @app.post("/tasks/watchdog/check")
-def tasks_watchdog_check(auth: dict = Depends(require_scope("admin"))):
+def tasks_watchdog_check(auth: dict = Depends(require_capability_scope("admin", "admin"))):
     events = TASK_STORE.watchdog_check()
     return {"ok": True, "events": events, "live_status": TASK_STORE.live_status()}
 
 
 @app.get("/device-rules")
-def device_rules(auth: dict = Depends(require_scope("read"))):
+def device_rules(auth: dict = Depends(require_capability_scope("task_read", "read"))):
     return {"ok": True, "rules": TASK_STORE.rules(), "path": str(DEVICE_RULES_FILE)}
 
 
 @app.get("/tokens")
-def tokens_list(auth: dict = Depends(require_scope("admin"))):
+def tokens_list(auth: dict = Depends(require_capability_scope("tokens", "admin"))):
     clients = _read_json_file(CLIENTS_FILE).get("clients") or []
     safe = []
     for client in clients:
         if isinstance(client, dict):
-            safe.append({k: client.get(k) for k in
-                         ("id", "name", "scopes", "disabled", "emergency_stopped", "created_at", "source_ip")})
+            item = {k: client.get(k) for k in
+                    ("id", "name", "scopes", "disabled", "emergency_stopped", "created_at", "source_ip")}
+            try:
+                item["role"] = rbac.normalize_role(client.get("role"))
+            except ValueError:
+                item["role"] = "viewer"
+            safe.append(item)
     return {"ok": True, "clients": safe}
 
 
 @app.post("/tokens/{client_id}/emergency-stop")
 def tokens_emergency_stop(client_id: str, request: Request,
-                          auth: dict = Depends(require_scope("admin"))):
+                          auth: dict = Depends(require_capability_scope("tokens", "admin"))):
     data = _read_json_file(CLIENTS_FILE)
     clients = data.get("clients") if isinstance(data.get("clients"), list) else []
     stopped = None
@@ -2405,7 +2679,7 @@ async def live(ws: WebSocket):
     agent_name = (ws.headers.get("x-agent-name") or ws.query_params.get("agent") or "unknown").strip()
     try:
         record = _check_token(token, client_ip)
-        if not task_engine.has_scope(record.get("scopes"), "gui"):
+        if not rbac.role_can(record.get("role"), "gui") or not task_engine.has_scope(record.get("scopes"), "gui"):
             raise HTTPException(status_code=403, detail="Token tidak punya scope gui.")
     except HTTPException:
         await ws.close(code=1008)
@@ -2469,7 +2743,7 @@ async def live(ws: WebSocket):
             elapsed = time.monotonic() - started
             message = await _websocket_wait(ws, timeout=max(0.01, interval - elapsed))
             if message is not None:
-                response = await _handle_live_input(message, client_ip, agent_name)
+                response = await _handle_live_input(message, client_ip, agent_name, record)
                 if response is not None:
                     await ws.send_text(json.dumps(response))
                 # Frame berikutnya dikirim segera setelah input agar terasa responsif.
@@ -2489,7 +2763,7 @@ async def _websocket_wait(ws: WebSocket, timeout: float):
         return None
 
 
-async def _handle_live_input(message: str, client_ip: str, agent_name: str = "unknown"):
+async def _handle_live_input(message: str, client_ip: str, agent_name: str = "unknown", record=None):
     try:
         data = json.loads(message)
     except ValueError:
@@ -2501,15 +2775,24 @@ async def _handle_live_input(message: str, client_ip: str, agent_name: str = "un
         return {"type": "error", "detail": "Session tidak aktif"}
     try:
         if data.get("type") == "mouse":
+            record = record or {}
+            enforce_permission({"type": "mouse"}, record, holder["agent"],
+                               holder["task"], client_ip)
             result = do_mouse(MouseRequest(**{k: v for k, v in data.items() if k in ("x", "y", "click", "scroll", "drag_x", "drag_y")}))
             audit("live.mouse", holder["agent"], holder["task"], client_ip)
             return {"type": "result", "action": "mouse", "result": result}
         if data.get("type") == "keyboard":
+            record = record or {}
+            enforce_permission({"type": "keyboard"}, record, holder["agent"],
+                               holder["task"], client_ip)
             result = do_keyboard(KeyboardRequest(**{k: v for k, v in data.items() if k in ("text", "keys")}))
             audit("live.keyboard", holder["agent"], holder["task"], client_ip,
                   "text_len=%d" % len(data.get("text") or ""))
             return {"type": "result", "action": "keyboard", "result": result}
         if data.get("type") in {"batch", "actions"}:
+            record = record or {}
+            enforce_permission({"type": "batch"}, record, holder["agent"],
+                               holder["task"], client_ip)
             import asyncio
             result = await asyncio.to_thread(
                 execute_batch, list(data.get("actions") or []),
