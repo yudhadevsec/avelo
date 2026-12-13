@@ -11,7 +11,7 @@ lewat Tailscale: screenshot, mouse, keyboard, shell, file, dan
 task queue dalam satu agent. Tanpa installer. Tanpa GUI terpisah.
 Python sudah termasuk di paket rilis.
 
-Versi 1.9.3. Sebelumnya bernama Agent Remote Controller.
+Versi 1.9.4. Sebelumnya bernama Agent Remote Controller.
 
 ## Bekerja dengan agent kamu
 
@@ -119,34 +119,48 @@ Beri hanya kode pairing dan nama pemilik. Jangan pernah beri token.
 
 ## Menu
 
-Easy Mode adalah bawaan:
+Klik dua kali `Start.bat`, lalu klik Yes di UAC. Splash planet
+tampil sekitar 2,5 detik, lalu menu muncul sendiri. Tanpa Enter.
 
-1. Start
-2. Status
-3. Stop
-4. Pairing
-5. Guide
-6. Bahasa / Language
-7. Advanced Mode
-8. Keluar
+Easy Mode adalah bawaan. Menu tetap ringkas, nama saja.
+Penjelasan ada di **Help**, sebelum Keluar:
 
-Bila ada permintaan izin menunggu, Permintaan Izin juga tampil
-di Easy Mode, sebelum Bahasa / Language.
+ 1. Start
+ 2. Status
+ 3. Stop
+ 4. Pairing
+ 5. Guide
+ 6. Dashboard Pemilik \u2605 PRO
+ 7. Lisensi
+ 8. Bahasa / Language
+ 9. Advanced Mode
+10. Help
+11. Keluar
 
-Advanced Mode menjaga nomor 1 sampai 5 tetap sama dan menambah:
+Bila ada permintaan izin menunggu, Permintaan Izin tampil di
+Easy Mode setelah Guide, sebelum Dashboard Pemilik.
 
-6. Logs
-7. Pengaturan Izin
-8. Permintaan Izin
-9. Rotate Token
-10. Cek Update
-11. Playbook
-12. Dashboard Pemilik
-13. Bahasa / Language
-14. Easy Mode
-15. Keluar
+Advanced Mode menjaga nomor 1 sampai 5 tetap sama, lalu
+Permintaan Izin, Pengaturan Izin, Playbook, Dashboard Pemilik,
+Cek Update, Lisensi, Logs, Rotate Token, Bahasa / Language,
+Easy Mode, Help, dan Keluar terakhir.
 
-Keluar selalu terakhir. Mode yang dipilih tersimpan lokal.
+Header menampilkan `Account: Free`, `Account: Pro` ungu cerah,
+atau `Account: Team` oranye cerah. Setelah aktivasi, bila server
+lisensi mengirim nama pemilik, Avelo menyapa nama itu sesuai
+waktu, misalnya "Selamat pagi, Yudha Pratama, siap automasi?"
+Satu baris di bawah header menampilkan koneksi, Jenis Izin, dan
+izin menunggu.
+
+Menu Pro ditandai \u2605 PRO ungu cerah. Label hilang setelah
+fitur aktif. Bila Free memilihnya, muncul pesan khusus Pro
+dengan langkah berikutnya. Proses lisensi dan update memakai
+loading bar clean saat menunggu. Menunggu pairing berwarna
+kuning dengan bar, berhasil hijau cerah bold. Menekan tombol
+saat pairing menunggu meminta konfirmasi ganti kode baru atau
+batalkan pairing, [y/N]. Error diakhiri baris Langkah
+berikutnya. Submenu menampilkan breadcrumb, dan Kembali naik
+satu tingkat dengan konteks utuh.
 
 ## Bahasa
 
@@ -402,7 +416,7 @@ Detail: [SECURITY.md](SECURITY.md).
 - [CHANGELOG.md](CHANGELOG.md): perubahan tiap versi
 - [SECURITY.md](SECURITY.md): aturan token dan akses
 - [BUILD-RUNTIME.md](BUILD-RUNTIME.md): paket rilis
-- [RELEASE-NOTES-v1.9.3.md](RELEASE-NOTES-v1.9.3.md): rilis ini
+- [RELEASE-NOTES-v1.9.4.md](RELEASE-NOTES-v1.9.4.md): rilis ini
 - [Playbook/README.md](Playbook/README.md): playbook on-demand
 - [LICENSE](LICENSE): Apache License 2.0
 

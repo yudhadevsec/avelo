@@ -10,7 +10,7 @@ Avelo lets an approved agent control a Windows laptop over Tailscale:
 screenshot, mouse, keyboard, shell, files, and a task queue in one agent.
 No installer. No separate GUI. Python is bundled in the release package.
 
-Version 1.9.3. Previously named Agent Remote Controller.
+Version 1.9.4. Previously named Agent Remote Controller.
 
 ## Works with your agent
 
@@ -64,8 +64,8 @@ agent. The owner can stop Avelo or rotate the token at any time.
 - Interface language choice: English or Indonesia
 - Bright green RUNNING and bright red STOPPED status in the menu.
   `NO_COLOR` is respected
-- Pairing code and countdown timer in a clear table, both in bold.
-  The timer stops when the code is used, expires, or a key is pressed
+- Pairing code in a clear table. Waiting is yellow with a bar,
+  success is bright green. A key press asks replace or cancel
 - A short planet logo splash in the center of the terminal, then a
   small logo stays in the menu. The background follows the terminal
 - Update notification from GitHub Releases, checked at most once a
@@ -84,6 +84,10 @@ agent. The owner can stop Avelo or rotate the token at any time.
   text, at most 2 retries, honest failure with evidence
 - Owner dashboard on this laptop only, with status, version,
   session, connected team, and permission decisions by owner token
+- License menu in Easy and Advanced Mode. Free works without a
+  key. A licence key unlocks Pro or Team through the license
+  server, bound to one laptop, with offline grace and a signed
+  token verified locally. See [docs/LICENSE.md](docs/LICENSE.md)
 
 ## Requirements
 
@@ -120,34 +124,49 @@ Share the pairing code and the owner name only. Never share a token.
 
 ## Menu
 
-Easy Mode is the default:
+Double click `Start.bat` and click Yes on the UAC prompt. A short
+planet splash shows for about 2.5 seconds, then the menu appears
+by itself. No Enter needed.
 
-1. Start
-2. Status
-3. Stop
-4. Pairing
-5. Guide
-6. Language / Bahasa
-7. Advanced Mode
-8. Exit
+Easy Mode is the default. The menu stays short, names only.
+Explanations live in **Help**, before Exit:
 
-If a permission request is waiting, Permission Requests also appears
-in Easy Mode, before Language / Bahasa.
+ 1. Start
+ 2. Status
+ 3. Stop
+ 4. Pairing
+ 5. Guide
+ 6. Owner Dashboard \u2605 PRO
+ 7. License
+ 8. Bahasa / Language
+ 9. Advanced Mode
+10. Help
+11. Exit
 
-Advanced Mode keeps items 1 to 5 the same and adds:
+If a permission request is waiting, Permission Requests appears
+in Easy Mode after Guide, before Owner Dashboard.
 
-6. Logs
-7. Permission Settings
-8. Permission Requests
-9. Rotate Token
-10. Check for Updates
-11. Playbooks
-12. Owner Dashboard
-13. Language / Bahasa
-14. Easy Mode
-15. Exit
+Advanced Mode keeps items 1 to 5 the same, then Permission
+Requests, Permission Settings, Playbooks, Owner Dashboard,
+Check for Updates, License, Logs, Rotate Token,
+Bahasa / Language, Easy Mode, Help, and Exit last.
 
-Exit is always last. The chosen mode is saved locally.
+The header shows `Account: Free`, `Account: Pro` in bright
+purple, or `Account: Team` in bright orange. After activation,
+if the license server sends an owner name, Avelo greets that
+name by time of day, for example "Good morning, Yudha Pratama,
+ready to automate?" One line under the header shows connection,
+Permission Type, and pending requests.
+
+Pro items carry a bright purple \u2605 PRO label. The label
+disappears once the feature is active. Choosing one as Free
+shows a Pro only message with the next step. License and update
+work shows a clean loading bar while it waits. Pairing waiting
+is yellow with a progress bar, success is bright green and bold.
+Pressing a key while pairing waits asks whether to replace the
+code or cancel pairing, [y/N]. Errors end with a Next step line.
+Submenus show a breadcrumb, and Back returns one level with
+context intact.
 
 ## Language
 
@@ -414,7 +433,7 @@ Detail: [SECURITY.md](SECURITY.md).
 - [CHANGELOG.md](CHANGELOG.md): changes per version
 - [SECURITY.md](SECURITY.md): token and access rules
 - [BUILD-RUNTIME.md](BUILD-RUNTIME.md): release package
-- [RELEASE-NOTES-v1.9.3.md](RELEASE-NOTES-v1.9.3.md): this release
+- [RELEASE-NOTES-v1.9.4.md](RELEASE-NOTES-v1.9.4.md): this release
 - [Playbook/README.md](Playbook/README.md): on demand playbooks
 - [LICENSE](LICENSE): Apache License 2.0
 

@@ -1,17 +1,161 @@
 """Menu CLI Avelo."""
 from __future__ import annotations
 
+import contextlib
+import datetime
+import hashlib
+import io
 import os
+import re
+import shutil
 import sys
+import textwrap
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import agentctl
 import i18n
+import license_client
 from i18n import t
 
 TITLE = "Avelo"
+PRO_ACTIONS = {"updates": "priority_update", "dashboard": "dashboard"}
+PRO_COLOR = "192;132;252"
+TEAM_COLOR = "255;145;0"
+YELLOW = "255;193;7"
+GREEN = "0;230;118"
+RED = "255;82;82"
+
+
+def pro_badge():
+    """Bintang PRO ungu cerah, tanpa asterix."""
+    return agentctl.color_text("\u2605 PRO", PRO_COLOR)
+
+
+def team_badge():
+    return agentctl.color_text("\u2605 TEAM", TEAM_COLOR)
+
+
+def pro_label(label, feature=None, features=None):
+    """Label bintang PRO. Hilang bila fitur sudah aktif."""
+    if feature and features is not None and feature in features:
+        return label
+    if feature and features is None:
+        try:
+            if license_client.has_feature(feature):
+                return label
+        except Exception:
+            pass
+    return "%s %s" % (label, pro_badge())
+
+
+def account_label(info=None):
+    """Account Free, Pro ungu cerah, atau Team oranye cerah."""
+    info = info or license_client.status()
+    tier = str(info.get("tier") or "free").lower()
+    if tier == "pro":
+        return agentctl.color_text("Pro", PRO_COLOR)
+    if tier == "team":
+        return agentctl.color_text("Team", TEAM_COLOR)
+    return "Free"
+
+
+_GREETINGS = {
+    "id": {
+        "pagi": ("Selamat pagi", "Pagi yang cerah"),
+        "siang": ("Selamat siang", "Siang ini tetap semangat"),
+        "sore": ("Selamat sore", "Sore yang tenang"),
+        "malam": ("Selamat malam", "Malam ini santai saja"),
+    },
+    "en": {
+        "pagi": ("Good morning", "A bright morning"),
+        "siang": ("Good afternoon", "Keep the energy up"),
+        "sore": ("Good evening", "A calm evening"),
+        "malam": ("Good night", "Take it easy tonight"),
+    },
+}
+
+
+def greeting(info=None, now=None):
+    """Sapaan nama pemilik lisensi. Kosong bila server tanpa nama.
+
+    Kombinasi waktu dan mood stabil per hari, jadi tidak berubah
+    tiap menu digambar ulang. Cuaca asli tidak diklaim.
+    """
+    info = info or license_client.status(include_owner=True)
+    name = str(info.get("owner_name") or "").strip()
+    if not name or info.get("tier") not in ("pro", "team"):
+        return ""
+    moment = now or datetime.datetime.now()
+    hour = moment.hour
+    bucket = ("pagi" if 4 <= hour < 11 else "siang" if hour < 15
+              else "sore" if hour < 19 else "malam")
+    lang = i18n.language()
+    options = _GREETINGS.get(lang, _GREETINGS["id"])[bucket]
+    seed = "%s|%s|%s" % (moment.date(), name, bucket)
+    pick = int(hashlib.sha256(seed.encode()).hexdigest(), 16) % len(options)
+    return "%s, %s, %s" % (options[pick], name, t("greeting_ready"))
+
+
+def next_step(key):
+    print(t("next_step") + ":", t(key))
+
+
+def require_pro(feature):
+    """True bila fitur boleh jalan. Free diarahkan ke Lisensi."""
+    if license_client.has_feature(feature):
+        return True
+    print(pro_badge(), t("pro_only"))
+    next_step("pro_activate")
+    return False
+
+
+def loading_bar_text(label, step, width=18):
+    """Bar terminal interaktif pola blok bergerak, clean."""
+    filled = step % (width + 1)
+    bar = "\u2588" * filled + "\u2591" * (width - filled)
+    return "%s [%s]" % (label, bar)
+
+
+def run_with_loading(label, fn, out=None, interval=0.08):
+    """Jalankan fn dengan loading bar. Diam bila bukan terminal."""
+    stream = out or sys.stdout
+    enabled = (getattr(stream, "isatty", lambda: False)()
+               and os.environ.get("AVELO_NO_ANIMATION", "") != "1"
+               and "NO_COLOR" not in os.environ)
+    if not enabled:
+        return fn()
+    done = threading.Event()
+    result = {}
+
+    def worker():
+        try:
+            result["value"] = fn()
+        except BaseException as exc:  # diteruskan ke pemanggil
+            result["error"] = exc
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    step = 0
+    last = ""
+    while not done.wait(interval):
+        text = loading_bar_text(label, step)
+        stream.write("\r" + text + " " * max(0, len(last) - len(text)))
+        stream.flush()
+        last = text
+        step += 1
+    thread.join()
+    stream.write("\r" + " " * len(last) + "\r")
+    stream.flush()
+    if "error" in result:
+        raise result["error"]
+    return result.get("value")
+
+
 MENU_MODE_FILE = Path(__file__).resolve().parent / "menu-mode.txt"
 
 
@@ -37,13 +181,11 @@ def set_menu_mode(mode):
     return mode
 
 
-def menu_items(mode=None, pending=0):
-    """Menu bernomor konsisten. Nomor inti sama di kedua mode.
+def menu_items(mode=None, pending=0, features=None):
+    """Menu ringkas tanpa deskripsi. Penjelasan ada di Help.
 
-    1-5 selalu Start, Status, Stop, Pairing, Guide.
-    Easy hanya menambah Advanced Mode lalu Keluar.
-    Advanced menambah pilihan teknis sebelum Easy Mode dan Keluar.
-    Keluar selalu terakhir.
+    1-5 sama di kedua mode. Help sebelum Keluar, Keluar terakhir.
+    Label bintang PRO hilang bila fiturnya sudah aktif.
     """
     mode = mode or menu_mode()
     items = [
@@ -52,23 +194,192 @@ def menu_items(mode=None, pending=0):
     ]
     if mode == "advanced":
         items += [
-            ("Logs", "logs"),
-            (t("settings"), "settings"),
             (t("approvals"), "approvals"),
-            ("Rotate Token", "rotate"),
-            (t("updates"), "updates"),
+            (t("settings"), "settings"),
             (t("playbooks"), "playbooks"),
-            (t("dashboard"), "dashboard"),
+            (pro_label(t("dashboard"), "dashboard", features), "dashboard"),
+            (pro_label(t("updates"), "priority_update", features), "updates"),
+            (t("license"), "license"),
+            ("Logs", "logs"),
+            ("Rotate Token", "rotate"),
             ("Bahasa / Language", "language"),
             ("Easy Mode", "easy"),
         ]
     else:
         if pending:
             items.append((t("approvals"), "approvals"))
+        items.append((pro_label(t("dashboard"), "dashboard", features),
+                      "dashboard"))
+        items.append((t("license"), "license"))
         items.append(("Bahasa / Language", "language"))
         items.append(("Advanced Mode", "advanced"))
+    items.append((t("help"), "help"))
     items.append((t("exit"), "exit"))
     return items
+
+
+# Penjelasan singkat tiap pilihan menu, satu kalimat jelas.
+MENU_DESCRIPTIONS = {
+    "start": "desc_start", "status": "desc_status",
+    "stop": "desc_stop", "pairing": "desc_pairing",
+    "guide": "desc_guide", "approvals": "desc_approvals",
+    "settings": "desc_settings", "playbooks": "desc_playbooks",
+    "dashboard": "desc_dashboard", "updates": "desc_updates",
+    "license": "desc_license", "language": "desc_language",
+    "easy": "desc_easy", "advanced": "desc_advanced",
+    "logs": "desc_logs", "rotate": "desc_rotate", "help": "desc_help",
+    "exit": "desc_exit",
+}
+
+
+def menu_description(action):
+    key = MENU_DESCRIPTIONS.get(action)
+    return t(key) if key else ""
+
+
+def format_menu_lines(items):
+    """Baris menu clean: nomor dan nama saja, tanpa deskripsi."""
+    return ["%2d. %s" % (number, label)
+            for number, (label, _action) in enumerate(items, 1)]
+
+
+def print_menu_items(items):
+    for line in format_menu_lines(items):
+        print(line)
+
+
+HELP_ORDER = [
+    "start", "status", "stop", "pairing", "guide", "approvals",
+    "settings", "playbooks", "dashboard", "updates", "license",
+    "logs", "rotate", "language", "easy", "advanced", "help", "exit",
+]
+HELP_LABELS = {
+    "start": "Start", "status": "Status", "stop": "Stop",
+    "pairing": "Pairing", "guide": "Guide", "logs": "Logs",
+    "rotate": "Rotate Token", "language": "Bahasa / Language",
+    "easy": "Easy Mode", "advanced": "Advanced Mode",
+}
+
+
+HELP_GROUPS = [
+    ("help_group_basic",
+     ["start", "status", "stop", "pairing", "guide"]),
+    ("help_group_permission",
+     ["approvals", "settings", "playbooks", "dashboard"]),
+    ("help_group_more",
+     ["updates", "license", "logs", "rotate", "language",
+      "easy", "advanced", "help", "exit"]),
+]
+
+_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+
+def _visible_len(text):
+    return len(_ANSI_RE.sub("", text))
+
+
+def _help_row(label, description, width):
+    """Satu baris dua kolom: nama sejajar, penjelasan terbungkus rapi."""
+    label_col = 25
+    desc_col = 2 + label_col + 2
+    desc_width = max(24, width - desc_col)
+    wrapped = textwrap.wrap(description, desc_width) or [""]
+    pad = " " * max(1, label_col - _visible_len(label))
+    lines = ["  " + label + pad + "  " + wrapped[0]]
+    lines += [" " * desc_col + part for part in wrapped[1:]]
+    return lines
+
+
+def help_lines(features=None, width=None):
+    """Dokumentasi menu untuk submenu Help, EN dan ID.
+
+    Tiga kelompok ringkas, dua kolom sejajar, baris kosong antar
+    kelompok. Tidak ada lagi nama dan penjelasan bertumpuk rapat.
+    """
+    if width is None:
+        width = shutil.get_terminal_size((88, 24)).columns
+    width = max(72, min(int(width), 100))
+    labels = dict(HELP_LABELS)
+    for action in ("approvals", "settings", "playbooks", "dashboard",
+                   "updates", "license", "help", "exit"):
+        labels[action] = t(action)
+    lines = [t("help_intro"), ""]
+    for group_key, actions in HELP_GROUPS:
+        lines.append(t(group_key))
+        lines.append("-" * len(t(group_key)))
+        for action in actions:
+            label = labels[action]
+            if action == "dashboard":
+                label = pro_label(label, "dashboard", features)
+            elif action == "updates":
+                label = pro_label(label, "priority_update", features)
+            lines += _help_row(label, menu_description(action), width)
+        lines.append("")
+    lines.append(t("help_notes"))
+    lines.append("-" * len(t("help_notes")))
+    lines += _help_row("Pairing", t("help_pairing"), width)
+    lines += _help_row("Account", t("help_account"), width)
+    lines += _help_row("Error", t("help_next"), width)
+    return lines
+
+
+def do_help(input_fn=None, stack=None):
+    input_fn = input_fn or input
+    stack = (stack or NavStack()).push(t("help"))
+    try:
+        print_nav(stack)
+        try:
+            features = license_client.status()["features"]
+        except Exception:
+            features = []
+        for line in help_lines(features):
+            print(line)
+        print()
+        print(" 0.", t("back"))
+        while True:
+            choice = input_fn(t("choose_back")).strip()
+            if choice in ("", "0"):
+                return 0
+            print(t("invalid"))
+            next_step("next_choice")
+    finally:
+        stack.pop()
+
+
+# Urutan fitur lisensi yang tetap, Free dulu lalu Pro dan Team.
+LICENSE_FEATURE_ORDER = [
+    "remote_basic", "pairing_basic", "core_playbook",
+    "ocr", "layered_detection", "custom_playbook", "dashboard",
+    "priority_update", "full_access_audit", "team_playbooks",
+]
+
+
+def license_feature_lines(info):
+    """Fitur lisensi per baris dengan penjelasan, bukan daftar koma.
+
+    Fitur aktif tampil biasa. Fitur Pro yang belum aktif tampil
+    dengan label PRO ungu, supaya jelas mana yang terkunci.
+    """
+    active = [name for name in LICENSE_FEATURE_ORDER
+              if name in (info.get("features") or [])]
+    lines = [t("license_active_features") + ":"]
+    for name in active:
+        lines.append("  - " + t("feature_" + name))
+        lines.append("    " + t("feature_" + name + "_desc"))
+    locked = [name for name in LICENSE_FEATURE_ORDER
+              if name not in active]
+    if locked:
+        lines.append("")
+        lines.append(t("license_locked_features") + ":")
+        for name in locked:
+            label = t("feature_" + name)
+            if name == "team_playbooks":
+                label = "%s %s" % (label, team_badge())
+            else:
+                label = pro_label(label, name, active)
+            lines.append("  - " + label)
+            lines.append("    " + t("feature_" + name + "_desc"))
+    return lines
 
 
 
@@ -216,7 +527,7 @@ def show_intro(frames=None, sleep=time.sleep, key_pressed=None,
         pad = " " * max(0, (width - max(len(line) for line in frame)) // 2)
         stream.write("\n".join(pad + line for line in frame) + "\n")
         stream.flush()
-        sleep(0.18)
+        sleep(0.62)  # fallback splash total sekitar 2,5 detik
     return True
 
 
@@ -259,25 +570,43 @@ def show_header():
         print(line)
     print(TITLE)
     print()
-    print("Status:", agentctl.color_status(info["status"]))
+    mode = menu_mode()
+    pending = info.get("pending_approvals") or 0
+    try:
+        license_info = license_client.status(include_owner=True)
+    except Exception:
+        license_info = {"tier": "free", "features": []}
+    greet = greeting(license_info)
+    if greet:
+        print(greet)
+        print()
+    rows = [
+        (t("account"), account_label(license_info)),
+        ("Status", agentctl.color_status(info["status"])),
+        (t("address"), "%s:%s" % (info["address"], info["port"])),
+        (t("admin"), t("yes") if info["admin"] else t("no")),
+        (t("mode"), "Easy" if mode == "easy" else "Advanced"),
+    ]
+    width = max(len(label) for label, _value in rows)
+    for label, value in rows:
+        print("%s : %s" % (label.ljust(width), value))
     if (info.get("probe") or {}).get("state") == "other":
         print(t("port_other") % info["port"])
-    print("%s: %s:%s" % (t("address"), info["address"], info["port"]))
-    print(t("admin") + ":", t("yes") if info["admin"] else t("no"))
-    print(t("permission_type") + ":", agentctl.mode_label(info.get("mode")))
-    mode = menu_mode()
-    print(t("mode") + ":", "Easy" if mode == "easy" else "Advanced")
-    pending = info.get("pending_approvals") or 0
-    if pending:
-        print(t("pending") + ":", pending)
+    ready = info["status"] == "RUNNING"
+    connection = agentctl.color_text(
+        t("connection_ready") if ready else t("connection_waiting"),
+        GREEN if ready else YELLOW)
+    print("%s \u2022 %s: %s \u2022 %s: %s" % (
+        connection, t("permission_summary"),
+        agentctl.mode_label(info.get("mode")),
+        t("pending_summary"), pending))
     print()
-    items = menu_items(mode, pending)
-    for number, (label, _action) in enumerate(items, 1):
-        print("%d. %s" % (number, label))
-    print()
-    print(t("exit_note"))
+    items = menu_items(mode, pending,
+                       features=license_info.get("features"))
+    print_menu_items(items)
     info["menu_mode"] = mode
     info["menu_items"] = items
+    info["license"] = license_info
     return info
 
 
@@ -307,12 +636,11 @@ def _consume_key():
 
 def pairing_countdown(expires_at=None, out=None, sleep=time.sleep,
                       key_pressed=None, clock=time.time,
-                      state_provider=None):
-    """Timer hitung mundur pairing di baris yang sama.
+                      state_provider=None, total_seconds=300):
+    """Menunggu pairing kuning dengan bar, berhasil hijau cerah.
 
-    Sisa waktu berkurang tiap detik tanpa clear dan tanpa blank.
-    Berhenti saat kode dipakai, kedaluwarsa, atau tombol ditekan.
-    Menu utama mencetak garis pemisah sesi sesudahnya.
+    Tombol ditekan mengembalikan "key" tanpa membatalkan kode.
+    Pemanggil meminta konfirmasi ganti baru atau batalkan.
     """
     stream = out or sys.stdout
     if out is None and not getattr(sys.stdout, "isatty", lambda: False)():
@@ -330,10 +658,11 @@ def pairing_countdown(expires_at=None, out=None, sleep=time.sleep,
     stream.write(top + "\n")
     stream.flush()
 
-    def show(text):
+    def show(text, color=None):
         nonlocal last_line
-        styled = agentctl.bold_text(
-            text, is_tty=getattr(stream, "isatty", lambda: False)())
+        styled = agentctl.color_text(
+            text, color or "255;255;255",
+            is_tty=getattr(stream, "isatty", lambda: False)())
         inner = "  " + styled
         pad = max(0, width - len(text) - 2)
         line = side + inner + " " * pad + side
@@ -342,8 +671,8 @@ def pairing_countdown(expires_at=None, out=None, sleep=time.sleep,
         stream.flush()
         last_line = line
 
-    def finish(text):
-        show(text)
+    def finish(text, color=None):
+        show(text, color)
         stream.write("\n" + bottom + "\n")
         stream.flush()
 
@@ -351,18 +680,23 @@ def pairing_countdown(expires_at=None, out=None, sleep=time.sleep,
         while True:
             remaining = int(expires_at - clock() + 0.999)
             if remaining <= 0:
-                finish(t("pairing_expired"))
+                finish(t("pairing_expired"), RED)
+                next_step("next_pairing_new")
                 return "expired"
             state = provider() or {}
             if not state.get("active"):
-                finish(t("pairing_used"))
+                finish(t("pairing_success"), GREEN)
                 return "used"
             if pressed():
                 _consume_key()
-                finish(t("timer_stopped"))
+                finish(t("pairing_waiting"), YELLOW)
                 return "key"
-            show(t("time_remaining")
-                 % (remaining // 60, remaining % 60))
+            total = max(1, int(total_seconds or 300))
+            filled = max(0, min(10, round(10 * remaining / total)))
+            bar = "\u2588" * filled + "\u2591" * (10 - filled)
+            show("%s %d:%02d %s" % (
+                t("pairing_waiting"), remaining // 60,
+                remaining % 60, bar), YELLOW)
             sleep(min(1.0, max(0.05, expires_at - clock())))
     except KeyboardInterrupt:
         stream.write("\n")
@@ -370,14 +704,15 @@ def pairing_countdown(expires_at=None, out=None, sleep=time.sleep,
         return "key"
 
 
-def do_pairing():
+def do_pairing(input_fn=None):
+    input_fn = input_fn or input
     print(t("pairing_who"))
-    print("1.", agentctl.role_plain("operator"))
-    print("2.", agentctl.role_plain("viewer"))
-    print("3.", agentctl.role_plain("auditor"))
-    print("4.", agentctl.role_plain("owner"))
-    print("0.", t("cancel"))
-    choice = input(t("choose_0_4")).strip() or "1"
+    print(" 1.", agentctl.role_plain("operator"))
+    print(" 2.", agentctl.role_plain("viewer"))
+    print(" 3.", agentctl.role_plain("auditor"))
+    print(" 4.", agentctl.role_plain("owner"))
+    print(" 0.", t("cancel"))
+    choice = input_fn(t("choose_0_4")).strip() or "1"
     if choice == "0":
         print(t("cancelled"))
         return
@@ -385,11 +720,25 @@ def do_pairing():
     role = roles.get(choice)
     if not role:
         print(t("invalid"))
+        next_step("next_choice")
         return
-    result = agentctl.cmd_pair(
-        SimpleNamespace(minutes=5, scopes="", role=role))
-    if result == 0:
-        pairing_countdown()
+    while True:
+        result = agentctl.cmd_pair(
+            SimpleNamespace(minutes=5, scopes="", role=role))
+        if result != 0:
+            return
+        outcome = pairing_countdown()
+        if outcome != "key":
+            return
+        # Kode masih berlaku. Jangan langsung stop.
+        if confirm_yes_no(t("pairing_replace_q"), input_fn):
+            continue
+        if agentctl.cancel_pairing():
+            print(t("pairing_cancelled"))
+        else:
+            print(t("pairing_cancel_failed"))
+            next_step("next_pairing_new")
+        return
 
 
 def do_rotate():
@@ -407,13 +756,13 @@ def do_settings(input_fn=None, stack=None):
         print_nav(stack)
         data = agentctl.print_settings()
         print()
-        print("1.", agentctl.mode_plain("strict"))
-        print("2.", agentctl.mode_plain("balanced"))
-        print("3.", agentctl.mode_plain("free"))
-        print("4.", t("revoke_one"))
-        print("5.", t("revoke_all"))
-        print("6.", t("clear_session"))
-        print("0.", t("back"))
+        print(" 1.", agentctl.mode_plain("strict"))
+        print(" 2.", agentctl.mode_plain("balanced"))
+        print(" 3.", agentctl.mode_plain("free"))
+        print(" 4.", t("revoke_one"))
+        print(" 5.", t("revoke_all"))
+        print(" 6.", t("clear_session"))
+        print(" 0.", t("back"))
         choice = input_fn(t("choose_0_6")).strip()
         print()
         if choice == "0":
@@ -466,11 +815,11 @@ def do_approvals(input_fn=None, stack=None):
               agentctl.role_label(item.get("role"))))
         print(t("time_left") + ":", int(item.get("remaining_seconds") or 0), t("seconds"))
         print()
-        print("1.", t("allow_once"))
-        print("2.", t("allow_session"))
-        print("3.", t("allow_forever"))
-        print("4.", t("deny"))
-        print("0.", t("skip"))
+        print(" 1.", t("allow_once"))
+        print(" 2.", t("allow_session"))
+        print(" 3.", t("allow_forever"))
+        print(" 4.", t("deny"))
+        print(" 0.", t("skip"))
         if mode == "strict":
             print(t("strict_note"))
         choice = input_fn(t("choose_0_4_plain")).strip()
@@ -491,9 +840,9 @@ def do_language(input_fn=None, stack=None):
     stack = (stack or NavStack()).push("Bahasa / Language")
     while True:
         print_nav(stack)
-        print("1. English")
-        print("2. Indonesia")
-        print("0.", t("back"))
+        print(" 1. English")
+        print(" 2. Indonesia")
+        print(" 0.", t("back"))
         choice = input_fn(t("choose_0_4_plain")).strip()
         if choice == "0":
             stack.pop()
@@ -528,18 +877,20 @@ def do_version_switch(lister=None, downloader=None, installer=None,
             print(t("update_current_version") % agentctl.VERSION)
             print()
             try:
-                if lister is not None:
-                    result = lister(agentctl.VERSION, lang=lang)
-                else:
-                    result = update_checker.list_versions(
-                        agentctl.VERSION, lang=lang)
+                result = run_with_loading(
+                    t("loading_versions"),
+                    lambda: (lister(agentctl.VERSION, lang=lang)
+                             if lister is not None else
+                             update_checker.list_versions(
+                                 agentctl.VERSION, lang=lang)))
             except Exception as exc:
                 print(t("update_failed") % exc)
+                next_step("next_update")
                 input_fn(t("choose_0_4_plain"))
                 return 1
             if not result.get("ok"):
                 print(result.get("message") or t("update_no_versions"))
-                print("0.", t("back"))
+                print(" 0.", t("back"))
                 input_fn(t("choose_0_4_plain"))
                 return 1
             versions = result.get("versions") or []
@@ -555,12 +906,12 @@ def do_version_switch(lister=None, downloader=None, installer=None,
                 elif relation == "older":
                     marks.append(t("update_version_older"))
                 date = str(entry.get("published_at") or "")[:10]
-                print("%d. Avelo %s%s%s" % (
+                print("%2d. Avelo %s%s%s" % (
                     number, entry.get("version"),
                     (" (%s)" % ", ".join(marks)) if marks else "",
                     (" - %s %s" % (t("update_published"), date))
                     if date else ""))
-            print("0.", t("back"))
+            print(" 0.", t("back"))
             choice = input_fn(t("update_choose_version")).strip()
             if choice in ("", "0"):
                 return 0
@@ -587,10 +938,12 @@ def do_version_switch(lister=None, downloader=None, installer=None,
             asset = entry.get("asset") or {}
             try:
                 download = downloader or update_checker.download_asset
-                downloaded = download(
-                    asset,
-                    Path(__file__).resolve().parent / "updates",
-                    lang=lang)
+                downloaded = run_with_loading(
+                    t("loading_download"),
+                    lambda: download(
+                        asset,
+                        Path(__file__).resolve().parent / "updates",
+                        lang=lang))
             except Exception as exc:
                 print(t("update_failed") % exc)
                 continue
@@ -600,20 +953,22 @@ def do_version_switch(lister=None, downloader=None, installer=None,
                 continue
             try:
                 install = installer or update_checker.install_update
-                installed = install(
-                    Path(downloaded["path"]),
-                    Path(__file__).resolve().parent,
-                    version,
-                    approved=True,
-                    expected_sha256=asset.get("sha256") or "",
-                    lang=lang)
+                installed = run_with_loading(
+                    t("loading_install"),
+                    lambda: install(
+                        Path(downloaded["path"]),
+                        Path(__file__).resolve().parent,
+                        version,
+                        approved=True,
+                        expected_sha256=asset.get("sha256") or "",
+                        lang=lang))
             except Exception as exc:
                 print(t("update_failed") % exc)
                 continue
             print(t("update_installed") % installed.get("installed_to"))
             print(t("update_next"))
             print(t("done") + ".")
-            print("0.", t("back"))
+            print(" 0.", t("back"))
             input_fn(t("choose_0_4_plain"))
             return 0
     finally:
@@ -637,9 +992,12 @@ def do_updates(force=False, checker=None, downloader=None,
     stack = (stack or NavStack()).push(t("updates"))
     try:
         try:
-            result = check(agentctl.VERSION, lang=lang, force=force)
+            result = run_with_loading(
+                t("loading_update"),
+                lambda: check(agentctl.VERSION, lang=lang, force=force))
         except Exception as exc:
             print(t("update_failed") % exc)
+            next_step("next_update")
             return 1
         if not result.get("ok"):
             if force or not result.get("from_cache"):
@@ -652,8 +1010,8 @@ def do_updates(force=False, checker=None, downloader=None,
                     return 0
                 print(t("update_none"))
                 print(t("update_current_version") % agentctl.VERSION)
-                print("1.", t("update_switch"))
-                print("0.", t("back"))
+                print(" 1.", t("update_switch"))
+                print(" 0.", t("back"))
                 choice = input_fn(t("choose_0_4_plain")).strip()
                 if choice == "1":
                     do_version_switch(
@@ -663,11 +1021,11 @@ def do_updates(force=False, checker=None, downloader=None,
                     continue
                 return 0
             print(update_checker.format_update_notification(result, lang))
-            print("1.", t("update_download"))
-            print("2.", t("update_later"))
-            print("3.", t("update_skip"))
-            print("4.", t("update_switch"))
-            print("0.", t("back"))
+            print(" 1.", t("update_download"))
+            print(" 2.", t("update_later"))
+            print(" 3.", t("update_skip"))
+            print(" 4.", t("update_switch"))
+            print(" 0.", t("back"))
             choice = input_fn(t("choose") % 4).strip()
             if choice == "0":
                 return 0
@@ -692,9 +1050,12 @@ def do_updates(force=False, checker=None, downloader=None,
                 continue
             try:
                 download = downloader or update_checker.download_asset
-                downloaded = download(
-                    asset, Path(__file__).resolve().parent / "updates",
-                    lang=lang)
+                downloaded = run_with_loading(
+                    t("loading_download"),
+                    lambda: download(
+                        asset,
+                        Path(__file__).resolve().parent / "updates",
+                        lang=lang))
             except Exception as exc:
                 print(t("update_failed") % exc)
                 continue
@@ -703,13 +1064,15 @@ def do_updates(force=False, checker=None, downloader=None,
                 continue
             try:
                 install = installer or update_checker.install_update
-                installed = install(
-                    Path(downloaded["path"]),
-                    Path(__file__).resolve().parent,
-                    result.get("latest_version"),
-                    approved=True,
-                    expected_sha256=asset.get("sha256") or "",
-                    lang=lang)
+                installed = run_with_loading(
+                    t("loading_install"),
+                    lambda: install(
+                        Path(downloaded["path"]),
+                        Path(__file__).resolve().parent,
+                        result.get("latest_version"),
+                        approved=True,
+                        expected_sha256=asset.get("sha256") or "",
+                        lang=lang))
             except Exception as exc:
                 print(t("update_failed") % exc)
                 continue
@@ -724,6 +1087,8 @@ def do_updates(force=False, checker=None, downloader=None,
 def check_update_on_open():
     """Cek update saat menu dibuka, maksimal sehari sekali."""
     if os.environ.get("AVELO_NO_UPDATE_CHECK") == "1":
+        return None
+    if not license_client.has_feature("priority_update"):
         return None
     if not getattr(sys.stdout, "isatty", lambda: False)():
         return None
@@ -744,15 +1109,15 @@ def _playbook_candidates(input_fn, stack, store=None):
             pending = store.list_candidates(status="pending")
             if not pending:
                 print(t("playbook_none"))
-                print("0.", t("back"))
+                print(" 0.", t("back"))
                 input_fn(t("choose_0_4_plain"))
                 return 0
             for number, item in enumerate(pending, 1):
                 book = item.get("playbook") or {}
-                print("%d. %s" % (number, book.get("name")
+                print("%2d. %s" % (number, book.get("name")
                                   or book.get("id")))
-                print("   ", str(item.get("evidence") or "")[:200])
-            print("0.", t("back"))
+                print("    ", str(item.get("evidence") or "")[:200])
+            print(" 0.", t("back"))
             choice = input_fn(t("playbook_approve_q")).strip()
             if choice in ("", "0"):
                 return 0
@@ -761,9 +1126,9 @@ def _playbook_candidates(input_fn, stack, store=None):
             except (ValueError, IndexError):
                 print(t("invalid"))
                 continue
-            print("1.", t("allow_once"))
-            print("2.", t("deny"))
-            print("0.", t("cancel"))
+            print(" 1.", t("allow_once"))
+            print(" 2.", t("deny"))
+            print(" 0.", t("cancel"))
             decision = input_fn(t("choose_0_4_plain")).strip()
             if decision == "1":
                 store.approve(item.get("id"), owner_approved=True)
@@ -800,9 +1165,9 @@ def _playbook_custom(input_fn, stack):
                 for problem in entry.get("problems") or []:
                     print("  ", problem)
             print()
-            print("1.", t("playbook_validate"))
-            print("2.", t("playbook_import"))
-            print("0.", t("back"))
+            print(" 1.", t("playbook_validate"))
+            print(" 2.", t("playbook_import"))
+            print(" 0.", t("back"))
             choice = input_fn(t("choose_0_4_plain")).strip()
             if choice in ("", "0"):
                 return 0
@@ -864,20 +1229,22 @@ def do_playbooks(input_fn=None, stack=None):
             print(t("playbook_list"))
             books = []
             try:
-                books = playbook_module.list_playbooks()
+                books = playbook_module.list_playbooks(
+                    include_custom=license_client.has_feature(
+                        "custom_playbook"))
                 for number, book in enumerate(books, 1):
                     state = (t("playbook_cached") if book.get("cached")
                              else t("playbook_on_demand"))
-                    print("%d. %s v%s (%s)" % (
+                    print("%2d. %s v%s (%s)" % (
                         number, book.get("name"),
                         book.get("version"), state))
             except Exception as exc:
                 print(exc)
             print()
-            print("1.", t("playbook_detail"))
-            print("2.", t("playbook_candidates_menu"))
-            print("3.", t("playbook_custom"))
-            print("0.", t("back"))
+            print(" 1.", t("playbook_detail"))
+            print(" 2.", t("playbook_candidates_menu"))
+            print(" 3.", pro_label(t("playbook_custom"), "custom_playbook"))
+            print(" 0.", t("back"))
             choice = input_fn(t("choose_0_4_plain")).strip()
             if choice in ("", "0"):
                 return 0
@@ -885,7 +1252,8 @@ def do_playbooks(input_fn=None, stack=None):
                 _playbook_candidates(input_fn, stack)
                 continue
             if choice == "3":
-                _playbook_custom(input_fn, stack)
+                if require_pro("custom_playbook"):
+                    _playbook_custom(input_fn, stack)
                 continue
             if choice != "1":
                 print(t("invalid"))
@@ -897,8 +1265,8 @@ def do_playbooks(input_fn=None, stack=None):
                 while True:
                     print_nav(stack)
                     for number, book in enumerate(books, 1):
-                        print("%d. %s" % (number, book.get("name")))
-                    print("0.", t("back"))
+                        print("%2d. %s" % (number, book.get("name")))
+                    print(" 0.", t("back"))
                     pick = input_fn(t("playbook_choose")).strip()
                     if pick in ("", "0"):
                         break
@@ -933,8 +1301,8 @@ def do_guide(input_fn=None, stack=None):
             print_nav(stack)
             agentctl.cmd_guide(SimpleNamespace())
             print()
-            print("1.", t("guide_title"))
-            print("0.", t("back"))
+            print(" 1.", t("guide_title"))
+            print(" 0.", t("back"))
             choice = input_fn(t("choose_0_4_plain")).strip()
             if choice != "1":
                 return 0
@@ -951,9 +1319,9 @@ def do_mode(input_fn=None, stack=None):
             print_nav(stack)
             print(t("mode") + ":",
                   "Easy" if menu_mode() == "easy" else "Advanced")
-            print("1. Easy Mode")
-            print("2. Advanced Mode")
-            print("0.", t("back"))
+            print(" 1. Easy Mode")
+            print(" 2. Advanced Mode")
+            print(" 0.", t("back"))
             choice = input_fn(t("choose_0_4_plain")).strip()
             if choice in ("", "0"):
                 return menu_mode()
@@ -970,8 +1338,123 @@ def do_mode(input_fn=None, stack=None):
 
 
 
+def do_license(input_fn=None, stack=None, client=None):
+    """Submenu Lisensi: status tier, sisa masa, laptop terikat,
+    masukkan key, validasi online, unbind. Easy dan Advanced."""
+    input_fn = input_fn or input
+    client = client or license_client
+    stack = (stack or NavStack()).push(t("license"))
+    try:
+        while True:
+            print_nav(stack)
+            info = client.status(include_owner=True) \
+                if client is license_client else client.status()
+            print(t("account") + ":", account_label(info))
+            greet = greeting(info)
+            if greet:
+                print(greet)
+            print()
+            for line in license_feature_lines(info):
+                print(line)
+            print()
+            if info.get("expires_at"):
+                print(t("license_expires") + ":", info["expires_at"])
+            if info.get("offline_until"):
+                print(t("license_offline") + ":", info["offline_until"])
+            print(t("license_device") + ":",
+                  info.get("device_hash_short") or "-")
+            if info.get("reason"):
+                print(t("license_reason") + ":", info["reason"])
+            if not info.get("has_key"):
+                print(t("license_none"))
+            print()
+            print(" 1.", t("license_enter"))
+            print(" 2.", t("license_validate"))
+            print(" 3.", t("license_unbind"))
+            print(" 0.", t("back"))
+            choice = input_fn(t("choose_0_3")).strip()
+            print()
+            if choice in ("", "0"):
+                return 0
+            try:
+                if choice == "1":
+                    if input_fn is input:
+                        import getpass
+                        key = getpass.getpass(t("license_key_q"))
+                    else:
+                        key = input_fn(t("license_key_q"))
+                    result = run_with_loading(
+                        t("loading_license"),
+                        lambda: client.activate(
+                            key.strip(), version=agentctl.VERSION))
+                    print(t("license_activated")
+                          % result["tier"].capitalize())
+                    greet = greeting(result)
+                    if greet:
+                        print(greet)
+                elif choice == "2":
+                    result = run_with_loading(
+                        t("loading_license"),
+                        lambda: client.validate(
+                            version=agentctl.VERSION))
+                    print(t("license_tier") + ":",
+                          result["tier"].capitalize())
+                    if result.get("reason"):
+                        print(t("license_reason") + ":", result["reason"])
+                elif choice == "3":
+                    run_with_loading(t("loading_license"),
+                                     client.deactivate)
+                    print(t("license_unbound"))
+                else:
+                    print(t("invalid"))
+                    continue
+            except license_client.LicenseError as exc:
+                print(t("license_failed") % exc.code)
+                if exc.code in ("already_bound", "device_mismatch") \
+                        or exc.status == 409:
+                    next_step("next_license_bound")
+                elif exc.code in ("license_expired", "license_revoked") \
+                        or exc.status == 403:
+                    next_step("next_license_expired")
+                else:
+                    next_step("next_license_check")
+            print(t("done") + ".")
+    finally:
+        stack.pop()
+
+
+def _activate_dashboard_tab(url):
+    """Pakai lagi tab dashboard yang sudah terbuka, bila ada.
+
+    Hanya lewat CDP localhost yang sudah aktif. Mengembalikan
+    True bila tab lama berhasil diaktifkan, jadi tidak perlu
+    membuka tab baru. Tanpa CDP hasilnya False dan browser
+    yang memutuskan tab baru atau tidak.
+    """
+    try:
+        import browser_cdp
+        import urllib.request
+        found = browser_cdp.detect_cdp()
+        if not found.get("active"):
+            return False
+        for tab in found.get("tabs") or []:
+            tab_url = str(tab.get("url") or "")
+            if tab_url.rstrip("/") == url.rstrip("/") and tab.get("id"):
+                request = urllib.request.Request(
+                    "http://127.0.0.1:%d/json/activate/%s"
+                    % (int(found["port"]), tab["id"]))
+                with urllib.request.urlopen(request, timeout=2):
+                    pass
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def do_dashboard(opener=None):
     """Buka dashboard pemilik lokal di browser laptop ini."""
+    if not require_pro("dashboard"):
+        return 2
     probe = agentctl.probe_status()
     if probe.get("state") != "running":
         print(t("dashboard_stopped"))
@@ -980,9 +1463,13 @@ def do_dashboard(opener=None):
     url = "http://127.0.0.1:%s/dashboard" % port
     print(t("dashboard_open") % url)
     print(t("dashboard_note"))
+    if opener is None and _activate_dashboard_tab(url):
+        print(t("dashboard_already_open"))
+        return 0
     if opener is None:
         import webbrowser
-        opener = webbrowser.open
+        # new=0 meminta browser memakai jendela yang ada.
+        opener = lambda target: webbrowser.open(target, new=0)
     try:
         opener(url)
     except Exception:
@@ -990,17 +1477,37 @@ def do_dashboard(opener=None):
     return 0
 
 
+def _summary_lines(text, limit=6):
+    """Baris terakhir hasil aksi, untuk ditampilkan lagi di
+    atas prompt supaya tidak tertutup redraw menu panjang."""
+    lines = [line.rstrip() for line in str(text or "").splitlines()
+             if line.strip()]
+    return lines[-limit:]
+
+
+# Aksi tanpa input di tengah jalan. Hasilnya ditangkap lalu
+# ringkasannya tampil lagi tepat di atas prompt berikutnya.
+_CAPTURE_ACTIONS = {"start", "status", "stop", "logs", "dashboard", ""}
+
+
 def main():
+    # Splash 2-3 detik, lalu menu muncul sendiri tanpa Enter.
     show_intro()
     agentctl.init_config()
     clear()
-    check_update_on_open()
     # Satu tumpukan sesi untuk seluruh menu. Submenu mendorong
     # tingkat baru dan Kembali melepas satu tingkat ke induknya.
     stack = NavStack()
+    last_result = []
     while True:
         info = show_header()
         items = info.get("menu_items") or menu_items()
+        if last_result:
+            print()
+            print(t("last_result"))
+            for line in last_result:
+                print(line)
+            last_result = []
         try:
             choice = input(t("choose") % len(items)).strip()
         except (EOFError, KeyboardInterrupt):
@@ -1012,43 +1519,62 @@ def main():
             action = items[int(choice) - 1][1]
         except (ValueError, IndexError):
             action = ""
-        if action == "start":
-            do_start()
-        elif action == "status":
-            agentctl.cmd_status(SimpleNamespace())
-        elif action == "stop":
-            agentctl.cmd_stop(SimpleNamespace(timeout=10))
-        elif action == "pairing":
-            do_pairing()
-        elif action == "logs":
-            agentctl.cmd_logs(SimpleNamespace(lines=50, audit=False))
-        elif action == "rotate":
-            do_rotate()
-        elif action == "exit":
-            result = agentctl.cmd_stop(SimpleNamespace(timeout=10))
-            if result == 0:
-                print(t("exit_done"))
+        capture = action in _CAPTURE_ACTIONS or (
+            action == "updates"
+            and not license_client.has_feature("priority_update"))
+        exit_result = None
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer) if capture \
+                else contextlib.nullcontext():
+            if action == "start":
+                do_start()
+            elif action == "status":
+                agentctl.cmd_status(SimpleNamespace())
+            elif action == "stop":
+                agentctl.cmd_stop(SimpleNamespace(timeout=10))
+            elif action == "pairing":
+                do_pairing()
+            elif action == "logs":
+                agentctl.cmd_logs(SimpleNamespace(lines=50, audit=False))
+            elif action == "rotate":
+                do_rotate()
+            elif action == "exit":
+                result = agentctl.cmd_stop(SimpleNamespace(timeout=10))
+                if result == 0:
+                    print(t("exit_done"))
+                else:
+                    print(t("exit_warn"))
+                exit_result = result
+            elif action == "settings":
+                do_settings(stack=stack)
+            elif action == "approvals":
+                do_approvals(stack=stack)
+            elif action == "language":
+                do_language(stack=stack)
+            elif action == "guide":
+                do_guide(stack=stack)
+            elif action == "updates":
+                if require_pro("priority_update"):
+                    do_updates(force=True, stack=stack)
+            elif action == "playbooks":
+                do_playbooks(stack=stack)
+            elif action == "dashboard":
+                do_dashboard()
+            elif action == "license":
+                do_license(stack=stack)
+            elif action == "help":
+                do_help(stack=stack)
+            elif action in ("easy", "advanced"):
+                do_mode(stack=stack)
             else:
-                print(t("exit_warn"))
-            return result
-        elif action == "settings":
-            do_settings(stack=stack)
-        elif action == "approvals":
-            do_approvals(stack=stack)
-        elif action == "language":
-            do_language(stack=stack)
-        elif action == "guide":
-            do_guide(stack=stack)
-        elif action == "updates":
-            do_updates(force=True, stack=stack)
-        elif action == "playbooks":
-            do_playbooks(stack=stack)
-        elif action == "dashboard":
-            do_dashboard()
-        elif action in ("easy", "advanced"):
-            do_mode(stack=stack)
-        else:
-            print(t("invalid"))
+                print(t("invalid"))
+                next_step("next_choice")
+        if capture:
+            printed = buffer.getvalue()
+            print(printed, end="")
+            last_result = _summary_lines(printed)
+        if exit_result is not None:
+            return exit_result
         # Tanpa jeda Enter dan tanpa clear: menu langsung tampil lagi,
         # tidak ada layar blank setelah simpan atau pilihan selesai.
         print()

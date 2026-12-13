@@ -24,8 +24,8 @@ import verify
 
 
 def test_version_193():
-    assert agent.VERSION == "1.9.3"
-    assert agentctl.VERSION == "1.9.3"
+    assert agent.VERSION == "1.9.4"
+    assert agentctl.VERSION == "1.9.4"
 
 
 # --- Update checker ---
@@ -275,7 +275,7 @@ def test_menu_update_prompt_choices(monkeypatch):
         checker=lambda *a, **k: result,
         downloader=lambda asset, dest, lang="id": {"path": "/tmp/x.zip"},
         installer=lambda *a, **k: installed.append(k) or
-        {"installed_to": "/tmp/Avelo-v1.9.4"},
+        {"installed_to": "/tmp/Avelo-v1.9.5"},
         input_fn=lambda prompt="": next(answers)) == 0
     assert installed[0]["approved"] is True
 
@@ -587,7 +587,7 @@ def test_ocr_dialog_crop_attempt_for_short_word():
 
 def test_dashboard_render_escapes_and_hides_token():
     html = dashboard.render_dashboard({
-        "status": "RUNNING", "version": "1.9.3",
+        "status": "RUNNING", "version": "1.9.4",
         "session": {"agent": "<script>x</script>", "task": "lab"},
         "team": [{"name": "Connor", "role_label": "Control",
                   "disabled": False}],
@@ -599,14 +599,18 @@ def test_dashboard_render_escapes_and_hides_token():
         "tasks": {"active": 1},
     }, lang="en")
     assert "Avelo Dashboard" in html
-    assert "1.9.3" in html and "Connor" in html
+    assert "1.9.4" in html and "Connor" in html
     assert "<script>x</script>" not in html
     assert 'type="password" name="token"' in html
     assert dashboard.is_loopback("127.0.0.1") is True
     assert dashboard.is_loopback("100.64.0.5") is False
 
 
-def test_dashboard_api_loopback_and_decide():
+def test_dashboard_api_loopback_and_decide(monkeypatch):
+    import license_client
+    monkeypatch.setattr(license_client, "status", lambda **kw: {
+        "tier": "pro", "features": list(
+            license_client.TIER_FEATURES["pro"]), "reason": ""})
     from fastapi.testclient import TestClient
     client = TestClient(agent.app)
     page = client.get("/dashboard?lang=en")
@@ -686,15 +690,16 @@ def test_i18n_new_strings_both_languages():
     assert i18n.t("update_later", "id") == "Nanti"
     assert i18n.t("update_skip", "en") == "Skip this version"
     advanced_en = [label for label, _ in menu.menu_items("advanced")]
-    assert advanced_en[-2] in ("Easy Mode",)
+    assert advanced_en[-3] in ("Easy Mode",)
+    assert advanced_en[-2] == "Help"
     assert advanced_en[-1] in ("Exit", "Keluar")
 
 
 # --- Tukar versi dan navigasi hierarki ---
 
-def fake_versions(current="1.9.3"):
-    releases = [fake_release("1.9.4"), fake_release("1.9.3"),
-                fake_release("1.9.2"), dict(fake_release("1.9.5"),
+def fake_versions(current="1.9.4"):
+    releases = [fake_release("1.9.5"), fake_release("1.9.4"),
+                fake_release("1.9.3"), dict(fake_release("1.9.6"),
                                              draft=True)]
     return update_checker.list_versions(
         current, lang="id",
@@ -705,7 +710,7 @@ def test_list_versions_older_newer_current_and_draft():
     result = fake_versions()
     assert result["ok"] is True
     versions = result["versions"]
-    assert [v["version"] for v in versions] == ["1.9.4", "1.9.3", "1.9.2"]
+    assert [v["version"] for v in versions] == ["1.9.5", "1.9.4", "1.9.3"]
     assert versions[0]["relation"] == "newer"
     assert versions[0]["is_latest"] is True
     assert versions[1]["is_current"] is True
@@ -719,7 +724,7 @@ def test_version_switch_downgrade_yn_cancel_keeps_list(
         monkeypatch, capsys):
     monkeypatch.setenv("AVELO_LANGUAGE", "id")
     downloads = []
-    # Pilih 1.9.2, jawab N di konfirmasi download, lalu Kembali.
+    # Pilih 1.9.3, jawab N di konfirmasi download, lalu Kembali.
     answers = iter(["3", "n", "0"])
     assert menu.do_version_switch(
         lister=lambda current, lang="id": fake_versions(),
@@ -731,7 +736,7 @@ def test_version_switch_downgrade_yn_cancel_keeps_list(
     assert "Peringatan: ini downgrade" in output
     assert "Batal." in output
     # Daftar versi tampil lagi setelah batal, konteks tidak hilang.
-    assert output.count("1. Avelo 1.9.4") == 2
+    assert output.count("1. Avelo 1.9.5") == 2
     assert "Menu Utama > Tukar Versi Avelo" in output
 
 
@@ -750,9 +755,9 @@ def test_version_switch_yn_download_install_and_rollback_note(
         lister=lambda current, lang="en": fake_versions(),
         downloader=lambda asset, dest, lang="en": {"path": "/tmp/x.zip"},
         installer=lambda *a, **k: installed.append((a, k)) or
-        {"installed_to": "/tmp/Avelo-v1.9.4"},
+        {"installed_to": "/tmp/Avelo-v1.9.5"},
         input_fn=ask) == 0
-    assert installed[0][0][2] == "1.9.4"
+    assert installed[0][0][2] == "1.9.5"
     assert installed[0][1]["approved"] is True
     assert installed[0][1]["expected_sha256"] == "a" * 64
     assert any("[y/N]" in prompt for prompt in prompts)
@@ -790,7 +795,7 @@ def test_nav_stack_breadcrumb_and_pop_one_level():
 def test_playbook_menu_hierarchy_returns_to_list_not_main(
         monkeypatch, capsys):
     monkeypatch.setenv("AVELO_LANGUAGE", "id")
-    monkeypatch.setattr(playbooks, "list_playbooks", lambda: [
+    monkeypatch.setattr(playbooks, "list_playbooks", lambda **kwargs: [
         {"name": "VMware", "app": "VMware Workstation",
          "version": "1", "cached": True},
         {"name": "Chrome", "app": "Google Chrome",

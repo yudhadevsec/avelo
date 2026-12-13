@@ -22,7 +22,7 @@ CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clie
 PERMISSIONS_FILE = Path(os.environ.get("AGENT_REMOTE_PERMISSIONS_FILE", BASE_DIR / "permissions.json"))
 TASKS_FILE = Path(os.environ.get("AGENT_REMOTE_TASKS_FILE", BASE_DIR / "tasks.json"))
 WATCHDOG_FILE = Path(os.environ.get("AGENT_REMOTE_WATCHDOG_FILE", BASE_DIR / "watchdog.py"))
-VERSION = "1.9.3"
+VERSION = "1.9.4"
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROLES = ("owner", "operator", "viewer", "auditor")
 MODES = ("strict", "balanced", "free")
@@ -1192,6 +1192,22 @@ def cmd_pair(args):
         print(line)
     return 0
 
+def cancel_pairing():
+    """Batalkan kode pairing aktif dari laptop ini."""
+    port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
+    for base in ["http://127.0.0.1:%s" % port] + agent_urls():
+        status, _data = request("/pair/cancel", "POST", {}, base=base)
+        if status == 200:
+            return True
+        if status not in (0, 404, 405):
+            break
+    try:
+        PAIRING_FILE.unlink(missing_ok=True)
+        return not PAIRING_FILE.exists()
+    except OSError:
+        return False
+
+
 def cmd_rotate(args):
     if not args.yes:
         print("Rotate mengganti token lama. Jalankan lagi dengan --yes."); return 2
@@ -1205,14 +1221,34 @@ def cmd_rotate(args):
     print("Pairing lama dicabut. Start agent lagi."); return 0
 
 
+def _pro_gate(feature):
+    """True bila fitur Pro aktif. Free diarahkan ke Lisensi."""
+    import license_client
+    if license_client.has_feature(feature):
+        return True
+    print(color_text("\u2605 PRO", "192;132;252"),
+          L("This feature is Pro only.",
+            "Fitur ini hanya untuk Pro."))
+    print(L("Next step: activate a Pro licence in the License menu.",
+            "Langkah berikutnya: aktifkan lisensi Pro di menu Lisensi."))
+    return False
+
+
 def cmd_update(args):
     """Cek update GitHub Releases dari CLI lokal pemilik."""
+    if not _pro_gate("priority_update"):
+        return 2
     import menu as menu_module
     return menu_module.do_updates(force=bool(getattr(args, "force", False)))
 
 
 def cmd_playbooks(args):
     import playbooks as playbook_module
+    if (getattr(args, "validate", "")
+            or getattr(args, "import_path", "")
+            or getattr(args, "custom", False)):
+        if not _pro_gate("custom_playbook"):
+            return 2
     if getattr(args, "validate", ""):
         result = playbook_module.validate_playbook_file(args.validate)
         if result["ok"]:
@@ -1253,7 +1289,11 @@ def cmd_playbooks(args):
     query = getattr(args, "task", "") or getattr(args, "name", "")
     if query:
         try:
-            result = playbook_module.ensure_playbook(query)
+            import license_client
+            result = playbook_module.ensure_playbook(
+                query,
+                include_custom=license_client.has_feature(
+                    "custom_playbook"))
         except Exception as exc:
             print(exc)
             return 1
@@ -1268,7 +1308,10 @@ def cmd_playbooks(args):
               "; ".join(book.get("success_evidence") or []))
         return 0
     try:
-        for book in playbook_module.list_playbooks():
+        import license_client
+        for book in playbook_module.list_playbooks(
+                include_custom=license_client.has_feature(
+                    "custom_playbook")):
             state = "cache" if book.get("cached") else "on-demand"
             print("-", book.get("name"),
                   "v%s" % book.get("version"), "(%s)" % state)
@@ -1283,6 +1326,48 @@ def cmd_playbooks(args):
 def cmd_dashboard(args):
     import menu as menu_module
     return menu_module.do_dashboard()
+
+
+def cmd_license(args):
+    """Status, aktivasi, validasi, unbind lisensi. Key tidak dicetak."""
+    import getpass
+    import license_client
+    try:
+        if args.action == "activate":
+            key = os.environ.get("AVELO_LICENSE_KEY", "") or \
+                getpass.getpass("Licence key: ")
+            info = license_client.activate(key, version=VERSION)
+        elif args.action == "validate":
+            info = license_client.validate(version=VERSION)
+        elif args.action == "deactivate":
+            info = license_client.deactivate()
+        else:
+            info = license_client.status()
+    except license_client.LicenseError as exc:
+        print("Lisensi gagal:", exc.code)
+        return 1
+    import menu as menu_module
+    if args.action == "status":
+        import license_client as _lc
+        info = _lc.status(include_owner=True)
+    print("Account:", menu_module.account_label(info))
+    greet = menu_module.greeting(info)
+    if greet:
+        print(greet)
+    print()
+    for line in menu_module.license_feature_lines(info):
+        print(line)
+    print()
+    if info.get("expires_at"):
+        print(L("Expires:", "Berlaku sampai:"), info["expires_at"])
+    if info.get("offline_until"):
+        print(L("Offline until:", "Offline sampai:"),
+              info["offline_until"])
+    print(L("Bound laptop:", "Laptop terikat:"),
+          info.get("device_hash_short") or "-")
+    if info.get("reason"):
+        print(L("Note:", "Catatan:"), info["reason"])
+    return 0
 
 
 def main(argv=None):
@@ -1350,6 +1435,12 @@ def main(argv=None):
     dashboard_cmd = sub.add_parser(
         "dashboard", help="buka dashboard pemilik lokal")
     dashboard_cmd.set_defaults(func=cmd_dashboard)
+    license_cmd = sub.add_parser(
+        "license", help="status dan aktivasi lisensi")
+    license_cmd.add_argument(
+        "action", nargs="?", default="status",
+        choices=("status", "activate", "validate", "deactivate"))
+    license_cmd.set_defaults(func=cmd_license)
     version = sub.add_parser("version", help="lihat versi"); version.set_defaults(func=lambda args: print(VERSION) or 0)
     args = parser.parse_args(argv)
     return args.func(args)

@@ -26,7 +26,7 @@ FORBIDDEN_NAMES = {
     "token.txt", "config.json", "state.json", "pairing.json",
     "clients.json", "tasks.json", "permissions.json",
     "device-rules.json", "language.txt", "menu-mode.txt",
-    "update-cache.json", "playbook-candidates.json",
+    "update-cache.json", "license.json", "license-salt.txt", "playbook-candidates.json",
     "learned-playbooks.json", "navigation-map.json",
     "agent.log", "audit.jsonl", "sessions.jsonl", "startup.log",
     ".env",
@@ -36,6 +36,8 @@ FORBIDDEN_DIRS = {
     ".pytest_cache",
 }
 FORBIDDEN_SUFFIXES = (".pid", ".log", ".jsonl", ".tmp", ".part", ".pyc")
+# Laporan internal dan screenshot benchmark lokal bukan isi paket.
+FORBIDDEN_ROOT_PREFIXES = ("LAPORAN-", "benchmark-")
 
 
 def version_from_agent(root: Path = ROOT) -> str:
@@ -66,6 +68,9 @@ def collect_files(root: Path = ROOT) -> list[Path]:
             continue
         if relative.name in FORBIDDEN_NAMES and len(parts) == 1:
             continue
+        if len(parts) == 1 and relative.name.startswith(
+                FORBIDDEN_ROOT_PREFIXES):
+            continue
         if relative.name.endswith(FORBIDDEN_SUFFIXES):
             continue
         files.append(path)
@@ -77,6 +82,9 @@ def check_clean(files: list[Path], root: Path = ROOT) -> list[str]:
     for path in files:
         relative = path.relative_to(root).as_posix()
         if path.name in FORBIDDEN_NAMES and "/" not in relative:
+            problems.append(relative)
+        if "/" not in relative and path.name.startswith(
+                FORBIDDEN_ROOT_PREFIXES):
             problems.append(relative)
         if relative.startswith("Playbook/") and relative.count("/") > 1:
             problems.append(relative)
@@ -95,11 +103,11 @@ def build(version: str, out_dir: Path, root: Path = ROOT) -> dict:
     names = {path.relative_to(root).as_posix() for path in files}
     required = {"Start.bat", "menu.py", "agent.py", "agentctl.py",
                 "update_checker.py", "playbooks.py", "navigation.py",
-                "verify.py", "dashboard.py",
+                "verify.py", "dashboard.py", "license_client.py",
                 "Playbook/catalog.json", "Playbook/playbook.schema.json",
                 "custom-playbooks/example-notepad.yaml",
                 "docs/CUSTOM-PLAYBOOKS.md",
-                "docs/CUSTOM-PLAYBOOKS.id.md",
+                "docs/CUSTOM-PLAYBOOKS.id.md", "docs/LICENSE.md", "docs/LICENSE.id.md",
                 "runtime/python.exe"}
     missing = sorted(required - names)
     if missing:

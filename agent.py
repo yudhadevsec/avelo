@@ -40,6 +40,7 @@ import browser_cdp
 import dashboard
 import detection
 import i18n
+import license_client
 import navigation
 import ocr_windows
 import playbooks
@@ -49,10 +50,20 @@ import ui_automation
 import update_checker
 import verify as visual_verify
 
-VERSION = "1.9.3"
+VERSION = "1.9.4"
 BASE_DIR = Path(__file__).resolve().parent
 IS_WINDOWS = platform.system() == "Windows"
 STARTED_AT = time.time()
+
+def _require_license_feature(feature):
+    """Fitur Pro/Team butuh lisensi aktif. Free tetap jalan dasar."""
+    info = license_client.status()
+    if feature not in info["features"]:
+        raise HTTPException(status_code=402, detail={
+            "error": "license_required", "feature": feature,
+            "tier": info["tier"], "reason": info.get("reason") or ""})
+    return info
+
 
 def hidden_subprocess_kwargs(is_windows: bool | None = None) -> dict:
     """Kwargs agar helper Windows tidak memunculkan jendela console.
@@ -1456,6 +1467,24 @@ def pair_create(req: PairCreateRequest, request: Request,
             "role": role, "scopes": scopes}
 
 
+@app.post("/pair/cancel")
+def pair_cancel(request: Request,
+                authorization: Optional[str] = Header(default=None)):
+    """Batalkan pairing. Hanya CLI lokal pemilik, sama seperti create."""
+    client_ip = _client_ip(request)
+    supplied = authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else None
+    if client_ip not in ("127.0.0.1", "::1", "localhost", "testclient") or not supplied \
+            or not secrets.compare_digest(supplied, AGENT_TOKEN):
+        raise HTTPException(status_code=401, detail="Pairing hanya bisa dibatalkan dari laptop ini.")
+    with _pair_lock:
+        try:
+            PAIRING_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+    audit("pair.cancel", "Owner", "pairing", client_ip, "")
+    return {"ok": True, "cancelled": True}
+
+
 @app.post("/pair/redeem")
 def pair_redeem(req: PairRedeemRequest, request: Request):
     client_ip = _client_ip(request)
@@ -1564,9 +1593,16 @@ def status(auth: dict = Depends(require_capability("status"))):
         "dashboard_url": "http://127.0.0.1:%s/dashboard" % PORT,
         "features": ["update_checker", "playbooks", "navigation",
                      "visual_verify", "owner_dashboard"],
+        "license": license_client.status(),
         "tasks": TASK_STORE.live_status(),
         "warning": warning,
     }
+
+
+@app.get("/license")
+def license_status(auth: dict = Depends(require_capability("status"))):
+    """Status tier lisensi. Key dan token tidak pernah ditampilkan."""
+    return {"ok": True, "license": license_client.status()}
 
 
 @app.get("/inventory")
@@ -1591,7 +1627,9 @@ def update_check(force: bool = False, lang: str = "",
 
     Repo private tanpa token baca gagal jujur dengan pesan
     sederhana. Token tidak pernah ada di respons.
+    Fitur Pro priority_update, sama seperti menu Update.
     """
+    _require_license_feature("priority_update")
     language = lang if lang in ("en", "id") else i18n.language()
     result = update_checker.check_for_update(
         VERSION, lang=language, force=force)
@@ -1610,6 +1648,7 @@ def update_check(force: bool = False, lang: str = "",
 def update_check_skip(request: Request,
                       authorization: Optional[str] = Header(default=None),
                       version: str = ""):
+    _require_license_feature("priority_update")
     if not _loopback_master(request, authorization):
         raise HTTPException(
             status_code=403,
@@ -1644,7 +1683,9 @@ def playbooks_select(task: str,
                      auth: dict = Depends(require_capability("status"))):
     """Pilih playbook dari teks tugas, tanpa mengunduh isinya."""
     try:
-        ranked = playbooks.select_playbooks(task)
+        ranked = playbooks.select_playbooks(
+            task,
+            include_custom=license_client.has_feature("custom_playbook"))
     except playbooks.PlaybookError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     return {"ok": bool(ranked), "task": task,
@@ -1669,7 +1710,9 @@ def playbooks_ensure(req: PlaybookEnsureRequest, request: Request,
         raise HTTPException(
             status_code=400, detail="Isi task atau playbook_id.")
     try:
-        result = playbooks.ensure_playbook(query)
+        result = playbooks.ensure_playbook(
+            query,
+            include_custom=license_client.has_feature("custom_playbook"))
     except playbooks.PlaybookOffline as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except playbooks.PlaybookError as exc:
@@ -1748,7 +1791,12 @@ class PlaybookImportRequest(BaseModel):
 
 @app.get("/playbooks/custom")
 def playbooks_custom(auth: dict = Depends(require_capability("status"))):
-    """Custom playbook lokal pengguna, valid dan tidak valid."""
+    """Custom playbook lokal pengguna, valid dan tidak valid.
+
+    Fitur Pro custom_playbook, sama seperti validasi dan impor.
+    Daftar custom tidak tampil saat Free.
+    """
+    _require_license_feature("custom_playbook")
     entries = playbooks.list_custom_playbooks()
     return {"ok": True, "count": len(entries),
             "directory": str(playbooks.custom_playbook_dir()),
@@ -1761,6 +1809,7 @@ def playbooks_custom_validate(req: PlaybookImportRequest,
                               request: Request,
                               authorization: str = Header(default="")):
     """Validasi isi custom playbook. Pemilik dari laptop ini saja."""
+    _require_license_feature("custom_playbook")
     if not _loopback_master(request, authorization):
         raise HTTPException(
             status_code=403,
@@ -1780,6 +1829,7 @@ def playbooks_custom_import(req: PlaybookImportRequest,
                             request: Request,
                             authorization: str = Header(default="")):
     """Impor custom playbook. Pemilik dari laptop ini saja."""
+    _require_license_feature("custom_playbook")
     if not _loopback_master(request, authorization):
         raise HTTPException(
             status_code=403,
@@ -1815,7 +1865,9 @@ def playbooks_get(playbook_id: str,
                   auth: dict = Depends(require_capability("status"))):
     """Ambil satu playbook, dari cache atau unduh on-demand."""
     try:
-        result = playbooks.ensure_playbook(playbook_id)
+        result = playbooks.ensure_playbook(
+            playbook_id,
+            include_custom=license_client.has_feature("custom_playbook"))
     except playbooks.PlaybookOffline as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except playbooks.PlaybookError as exc:
@@ -1994,6 +2046,7 @@ def dashboard_page(request: Request, lang: str = ""):
         raise HTTPException(
             status_code=403,
             detail="Dashboard hanya bisa dibuka dari laptop ini.")
+    _require_license_feature("dashboard")
     language = lang if lang in ("en", "id") else i18n.language()
     return _dashboard_response(language)
 
@@ -2209,26 +2262,82 @@ def do_mouse(req: MouseRequest) -> dict:
     return {"ok": True, "position": [int(point.x), int(point.y)]}
 
 
+def _vk_scan(user32, char):
+    """VkKeyScanW: byte rendah VK, byte tinggi status modifier.
+
+    Bit 1 Shift, 2 Ctrl, 4 Alt. Membuang byte tinggi membuat
+    titik dua jadi titik koma dan huruf besar jadi kecil,
+    jadi modifier harus ditekan bersama tombolnya.
+    Hasil -1 berarti karakter tidak ada di layout keyboard.
+    """
+    scanned = user32.VkKeyScanW(ord(char))
+    if scanned == -1 or scanned == 0xFFFF:
+        return None, []
+    modifiers = []
+    if scanned & 0x0100:
+        modifiers.append(0x10)  # VK_SHIFT
+    if scanned & 0x0200:
+        modifiers.append(0x11)  # VK_CONTROL
+    if scanned & 0x0400:
+        modifiers.append(0x12)  # VK_MENU (Alt)
+    return scanned & 0xFF, modifiers
+
+
 def do_keyboard(req: KeyboardRequest) -> dict:
     user32 = _lazy_win32()
     if req.text:
+        # Periksa semua karakter dulu, jangan ketik separuh
+        # lalu gagal. Isi teks tidak ditampilkan di error.
+        plan = []
+        unmapped = 0
         for char in req.text:
-            vk = user32.VkKeyScanW(ord(char)) & 0xFF
+            if char in ("\n", "\r"):
+                plan.append((VK["enter"], []))
+                continue
+            if char == "\t":
+                plan.append((VK["tab"], []))
+                continue
+            vk, modifiers = _vk_scan(user32, char)
+            if vk is None:
+                unmapped += 1
+            else:
+                plan.append((vk, modifiers))
+        if unmapped:
+            raise HTTPException(
+                status_code=400,
+                detail="%d character(s) not on this keyboard layout"
+                       % unmapped)
+        for vk, modifiers in plan:
+            for modifier in modifiers:
+                user32.keybd_event(modifier, 0, 0, 0)
             user32.keybd_event(vk, 0, 0, 0)
             user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+            for modifier in reversed(modifiers):
+                user32.keybd_event(modifier, 0, KEYEVENTF_KEYUP, 0)
     if req.keys:
         codes = []
         for key in req.keys:
             lowered = key.lower()
             if lowered in VK:
-                codes.append(VK[lowered])
+                codes.append((VK[lowered], []))
             elif len(key) == 1:
-                codes.append(user32.VkKeyScanW(ord(key)) & 0xFF)
+                vk, modifiers = _vk_scan(user32, key)
+                if vk is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="key not on this keyboard layout")
+                codes.append((vk, modifiers))
             else:
                 raise HTTPException(status_code=400, detail="unknown key: %s" % key)
-        for vk in codes:
+        pressed = []
+        for vk, modifiers in codes:
+            for modifier in modifiers:
+                if modifier not in pressed:
+                    user32.keybd_event(modifier, 0, 0, 0)
+                    pressed.append(modifier)
             user32.keybd_event(vk, 0, 0, 0)
-        for vk in reversed(codes):
+            pressed.append(vk)
+        for vk in reversed(pressed):
             user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
     return {"ok": True}
 
@@ -2622,6 +2731,7 @@ def ocr_status(session: dict = Depends(require_session_scope("gui"))):
 
 @app.post("/ui/find-text")
 def ui_find_text(req: FindTextRequest, session: dict = Depends(require_session_scope("gui"))):
+    _require_license_feature("ocr")
     result = _ocr_find(req)
     audit("ui.find_text", session["agent"], session["task"], session["source"],
           "path=ocr count=%d" % result["count"],
@@ -2631,6 +2741,7 @@ def ui_find_text(req: FindTextRequest, session: dict = Depends(require_session_s
 
 @app.post("/ui/click-text")
 def ui_click_text(req: FindTextRequest, session: dict = Depends(require_session_scope("gui"))):
+    _require_license_feature("ocr")
     _enforce_session({"type": "ui.click_text"}, session)
     result = _click_detection(_ocr_find(req))
     audit("ui.click_text", session["agent"], session["task"], session["source"],
@@ -2640,6 +2751,7 @@ def ui_click_text(req: FindTextRequest, session: dict = Depends(require_session_
 
 @app.post("/detect/find")
 def detect_find(req: DetectRequest, session: dict = Depends(require_session_scope("gui"))):
+    _require_license_feature("layered_detection")
     result = _detect_find(req)
     audit("detect.find", session["agent"], session["task"], session["source"],
           "path=%s ok=%s" % (result.get("path"), result.get("ok")),
@@ -2649,6 +2761,7 @@ def detect_find(req: DetectRequest, session: dict = Depends(require_session_scop
 
 @app.post("/detect/click")
 def detect_click(req: DetectRequest, session: dict = Depends(require_session_scope("gui"))):
+    _require_license_feature("layered_detection")
     _enforce_session({"type": "detect.click"}, session)
     result = _click_detection(_detect_find(req))
     audit("detect.click", session["agent"], session["task"], session["source"],
@@ -3604,6 +3717,7 @@ def main() -> None:
             except Exception as exc:
                 log.warning("Task watchdog gagal: %s", exc)
     threading.Thread(target=_task_watchdog_loop, daemon=True).start()
+    license_client.start_background_validation(version=VERSION)
     if BIND_MODE == "localhost-fallback":
         log.warning("Tailscale IP tidak terdeteksi. Agent hanya jalan di localhost.")
     if BIND_MODE == "any-bind-refused":

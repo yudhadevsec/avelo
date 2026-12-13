@@ -195,7 +195,7 @@ def handle_message(client: AgentClient, message: dict) -> Optional[dict]:
         return {"jsonrpc": "2.0", "id": msg_id, "result": {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "avelo", "version": "1.9.3"},
+            "serverInfo": {"name": "avelo", "version": "1.9.4"},
         }}
     if method == "notifications/initialized":
         return None

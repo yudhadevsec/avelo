@@ -96,7 +96,7 @@ These endpoints need a token, but no session.
 | GET | `/services?limit=100` | Service list |
 | GET | `/screenshot?quality=70` | JPEG screenshot, region supported |
 | GET | `/sessions` | Active session and short history |
-| GET | `/update-check` | GitHub Releases update check, cached daily |
+| GET | `/update-check` | GitHub Releases update check, cached daily, Pro |
 | GET | `/files?path=<path>` | Contents of an allowed folder |
 | GET | `/files/download?path=<path>` | Download a file |
 | POST | `/network/diagnose` | IP, DNS, ping, and TCP check |
@@ -433,7 +433,8 @@ the catalog with `python scripts/build_playbook_catalog.py`.
 Custom playbooks are declarative JSON or YAML files, IaC style,
 in the local `custom-playbooks/` folder or
 `AVELO_CUSTOM_PLAYBOOKS`. A valid custom playbook wins over a
-core playbook with the same id. Validate and import are owner
+core playbook with the same id. List, validate, and import need
+Pro `custom_playbook`. Validate and import are owner
 only from loopback. Secret fields are refused and a playbook
 cannot raise permissions. Full format, tuning, evidence, and
 troubleshooting: `docs/CUSTOM-PLAYBOOKS.md`, Indonesian
@@ -953,3 +954,10 @@ Older pairings without scope keep full scope.
 
 Copy `device-rules.example.json` to `device-rules.json`, then adjust it.
 Rules are loaded into new tasks and the final report.
+
+### License
+
+`GET /license` returns the license tier, features, expiry, and
+offline date. The licence key and token are never returned.
+Pro features return `402` with `license_required` on Free.
+See `docs/LICENSE.md`.

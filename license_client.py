@@ -1,0 +1,546 @@
+"""Client lisensi Avelo: aktivasi, validasi, tier Free/Pro/Team.
+
+Server: https://licenseavelo.tamadev.biz.id
+Token JWT EdDSA (Ed25519) diverifikasi lokal dengan public key
+bawaan. Verifier Ed25519 pure Python (RFC 8032) supaya tidak ada
+dependensi baru di runtime. Tanpa key, Avelo jalan sebagai Free.
+Key dan token disimpan di folder config pengguna di luar folder
+instalasi, jadi tidak tertimpa saat update zip.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import platform
+import secrets
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+DEFAULT_ENDPOINT = "https://licenseavelo.tamadev.biz.id"
+# Public key server lisensi (raw Ed25519, base64). Bukan secret.
+PUBLIC_KEY_B64 = "ip4BTjWng7KHCxwucb+mq7KT/WHrr19VxF62MbdcLQA="
+ISSUER = "avelo-license"
+
+TIER_FEATURES = {
+    "free": ("remote_basic", "pairing_basic", "core_playbook"),
+    "pro": ("remote_basic", "pairing_basic", "core_playbook",
+            "ocr", "layered_detection", "custom_playbook",
+            "dashboard", "priority_update", "full_access_audit"),
+    "team": ("remote_basic", "pairing_basic", "core_playbook",
+             "ocr", "layered_detection", "custom_playbook",
+             "dashboard", "priority_update", "full_access_audit",
+             "team_playbooks"),
+}
+VALIDATE_INTERVAL_SECONDS = 24 * 3600
+
+
+class LicenseError(Exception):
+    def __init__(self, code, status=0, message=""):
+        super().__init__(message or code)
+        self.code = code
+        self.status = status
+        self.message = message or code
+
+
+def endpoint():
+    return os.environ.get("AVELO_LICENSE_URL", DEFAULT_ENDPOINT).rstrip("/")
+
+
+def config_dir():
+    override = os.environ.get("AVELO_LICENSE_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser().parent
+    local = os.environ.get("LOCALAPPDATA", "").strip()
+    if local:
+        return Path(local) / "Avelo"
+    return Path.home() / ".avelo"
+
+
+def license_path():
+    override = os.environ.get("AVELO_LICENSE_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return config_dir() / "license.json"
+
+
+def _restrict(path):
+    if os.name != "nt":
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+        return
+    user = os.environ.get("USERNAME", "")
+    if not user or not path.exists():
+        return
+    try:
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r",
+             "%s:(R,W)" % user, "Administrators:(F)", "SYSTEM:(F)"],
+            capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def load_store():
+    try:
+        data = json.loads(license_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_store(data):
+    path = license_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    _restrict(path)
+    return data
+
+
+# --- Identitas laptop -------------------------------------------------
+
+def _machine_guid():
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Cryptography") as key:
+                return str(winreg.QueryValueEx(key, "MachineGuid")[0])
+        except Exception:
+            pass
+    return ""
+
+
+def _board_id():
+    if os.name == "nt":
+        for query in (
+                "(Get-CimInstance Win32_ComputerSystemProduct).UUID",
+                "(Get-CimInstance Win32_BaseBoard).SerialNumber"):
+            try:
+                out = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", query],
+                    capture_output=True, text=True, timeout=10,
+                    creationflags=getattr(
+                        subprocess, "CREATE_NO_WINDOW", 0))
+                value = out.stdout.strip()
+                if value and value.lower() not in (
+                        "to be filled by o.e.m.", "none", "default string"):
+                    return value
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    return ""
+
+
+def _salt():
+    path = config_dir() / "license-salt.txt"
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+        if value:
+            return value
+    except OSError:
+        pass
+    value = secrets.token_hex(32)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n", encoding="utf-8")
+        _restrict(path)
+    except OSError:
+        pass
+    return value
+
+
+def device_hash(machine_guid=None, board_id=None, salt=None):
+    """Hash identitas laptop. Data mesin mentah tidak pernah dikirim."""
+    guid = _machine_guid() if machine_guid is None else machine_guid
+    board = _board_id() if board_id is None else board_id
+    if not guid and not board:
+        guid = "%s|%s" % (platform.node(), uuid.getnode())
+    inner = hashlib.sha256(
+        ("%s|%s" % (guid, board)).encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        ("%s|%s" % (salt or _salt(), inner)).encode("utf-8")).hexdigest()
+
+
+# --- Ed25519 verify, pure Python RFC 8032 -----------------------------
+
+_P = 2 ** 255 - 19
+_Q = 2 ** 252 + 27742317777372353535851937790883648493
+_D = (-121665 * pow(121666, _P - 2, _P)) % _P
+_I = pow(2, (_P - 1) // 4, _P)
+
+
+def _xrecover(y):
+    xx = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
+    x = pow(xx, (_P + 3) // 8, _P)
+    if (x * x - xx) % _P != 0:
+        x = (x * _I) % _P
+    if x % 2 != 0:
+        x = _P - x
+    return x
+
+
+_BY = (4 * pow(5, _P - 2, _P)) % _P
+_B = (_xrecover(_BY), _BY)
+
+
+def _edwards(p, q):
+    x1, y1 = p
+    x2, y2 = q
+    denom = pow(1 + _D * x1 * x2 * y1 * y2, _P - 2, _P)
+    x3 = (x1 * y2 + x2 * y1) * denom % _P
+    denom = pow(1 - _D * x1 * x2 * y1 * y2, _P - 2, _P)
+    y3 = (y1 * y2 + x1 * x2) * denom % _P
+    return x3, y3
+
+
+def _scalarmult(p, e):
+    if e == 0:
+        return (0, 1)
+    q = _scalarmult(p, e // 2)
+    q = _edwards(q, q)
+    if e & 1:
+        q = _edwards(q, p)
+    return q
+
+
+def _decode_point(data):
+    if len(data) != 32:
+        raise LicenseError("invalid_token")
+    bits = int.from_bytes(data, "little")
+    y = bits & ((1 << 255) - 1)
+    sign = (bits >> 255) & 1
+    if y >= _P:
+        raise LicenseError("invalid_token")
+    x = _xrecover(y)
+    if x & 1 != sign:
+        x = _P - x
+    return (x, y)
+
+
+def ed25519_verify(public_key, message, signature):
+    """True bila signature Ed25519 valid untuk message."""
+    if len(public_key) != 32 or len(signature) != 64:
+        return False
+    try:
+        point_a = _decode_point(public_key)
+        point_r = _decode_point(signature[:32])
+    except LicenseError:
+        return False
+    s = int.from_bytes(signature[32:], "little")
+    if s >= _Q:
+        return False
+    h = int.from_bytes(
+        hashlib.sha512(signature[:32] + public_key + message).digest(),
+        "little") % _Q
+    # [S]B == R + [H]A
+    return _scalarmult(_B, s) == _edwards(point_r, _scalarmult(point_a, h))
+
+
+def ed25519_sign(seed, message):
+    """Tanda tangan Ed25519 dari seed 32 byte. Untuk tes lokal."""
+    digest = hashlib.sha512(seed).digest()
+    a = int.from_bytes(digest[:32], "little")
+    a &= (1 << 254) - 8
+    a |= (1 << 254)
+    public = _encode_point(_scalarmult(_B, a))
+    r = int.from_bytes(
+        hashlib.sha512(digest[32:] + message).digest(), "little") % _Q
+    point_r = _encode_point(_scalarmult(_B, r))
+    h = int.from_bytes(
+        hashlib.sha512(point_r + public + message).digest(),
+        "little") % _Q
+    s = (r + h * a) % _Q
+    return point_r + s.to_bytes(32, "little"), public
+
+
+def _encode_point(point):
+    x, y = point
+    bits = y | ((x & 1) << 255)
+    return bits.to_bytes(32, "little")
+
+
+# --- JWT ---------------------------------------------------------------
+
+def _b64url_decode(text):
+    text = text.strip()
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def verify_token(token, expected_device_hash=None, now=None,
+                 public_key_b64=None):
+    """Verifikasi JWT EdDSA. Kembalikan claims atau LicenseError.
+
+    Tolak signature salah, kedaluwarsa, tier tidak dikenal, issuer
+    salah, dan device_hash tidak cocok.
+    """
+    now = time.time() if now is None else now
+    parts = str(token or "").split(".")
+    if len(parts) != 3:
+        raise LicenseError("invalid_token")
+    try:
+        header = json.loads(_b64url_decode(parts[0]))
+        claims = json.loads(_b64url_decode(parts[1]))
+        signature = _b64url_decode(parts[2])
+    except Exception:
+        raise LicenseError("invalid_token")
+    if header.get("alg") != "EdDSA":
+        raise LicenseError("invalid_token")
+    public_key = base64.b64decode(public_key_b64 or PUBLIC_KEY_B64)
+    message = ("%s.%s" % (parts[0], parts[1])).encode("ascii")
+    if not ed25519_verify(public_key, message, signature):
+        raise LicenseError("invalid_signature")
+    if claims.get("iss") != ISSUER:
+        raise LicenseError("invalid_issuer")
+    if claims.get("tier") not in TIER_FEATURES:
+        raise LicenseError("unknown_tier")
+    def _norm_device(value):
+        text = str(value or "")
+        return text[len("sha256:"):] if text.startswith("sha256:") else text
+    if expected_device_hash and \
+            _norm_device(claims.get("device_hash")) != \
+            _norm_device(expected_device_hash):
+        raise LicenseError("device_mismatch")
+    exp = claims.get("exp")
+    if not isinstance(exp, (int, float)) or now >= exp:
+        raise LicenseError("token_expired")
+    return claims
+
+
+# --- HTTP ke server lisensi -------------------------------------------
+
+def _request(method, path, payload=None, opener=None, timeout=15):
+    url = endpoint() + path
+    data = None
+    headers = {"Accept": "application/json",
+               "User-Agent": "Avelo license client"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        url, data=data, headers=headers, method=method)
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(request, timeout=timeout) as response:
+            body = response.read().decode("utf-8", "replace")
+            return response.status, json.loads(body) if body else {}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")
+        try:
+            parsed = json.loads(body) if body else {}
+        except ValueError:
+            parsed = {}
+        code = str(parsed.get("error") or parsed.get("code")
+                   or "http_%d" % exc.code)
+        raise LicenseError(code, status=exc.code,
+                           message=str(parsed.get("message") or code))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise LicenseError("network_error", message=str(exc))
+
+
+def health(opener=None):
+    _status, data = _request("GET", "/healthz", opener=opener)
+    return data
+
+
+def remote_public_key(opener=None):
+    _status, data = _request("GET", "/v1/public-key", opener=opener)
+    return data
+
+
+OWNER_NAME_KEYS = ("owner_name", "display_name", "name",
+                   "customer_name", "licensee_name", "account_name")
+
+
+def _owner_name(data, claims):
+    """Nama pemilik dari server atau token, dibersihkan. Boleh kosong."""
+    for source in (data or {}, claims or {}):
+        for key in OWNER_NAME_KEYS:
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                clean = " ".join(value.split())
+                clean = "".join(ch for ch in clean
+                                if ch.isprintable() and ch not in "<>\x1b")
+                return clean[:60].strip()
+    return ""
+
+
+def _store_response(key, dev_hash, data, now=None):
+    now = time.time() if now is None else now
+    token = str(data.get("token") or "")
+    claims = verify_token(token, expected_device_hash=dev_hash, now=now)
+    tier = claims["tier"]
+    features = [f for f in (data.get("features") or claims.get("features")
+                            or TIER_FEATURES[tier])
+                if f in TIER_FEATURES[tier]]
+    store = {
+        "license_key": key,
+        "token": token,
+        "tier": tier,
+        "features": features or list(TIER_FEATURES[tier]),
+        "expires_at": data.get("expires_at"),
+        "offline_until": data.get("offline_until") or claims.get("exp"),
+        "device_hash": dev_hash,
+        "last_validated": now,
+        "reason": "",
+        "owner_name": _owner_name(data, claims),
+    }
+    save_store(store)
+    return status(now=now, include_owner=True)
+
+
+def activate(key, version="", opener=None, dev_hash=None, now=None):
+    key = str(key or "").strip()
+    if not key:
+        raise LicenseError("invalid_format", status=400)
+    dev_hash = dev_hash or device_hash()
+    _status, data = _request("POST", "/v1/activate", {
+        "license_key": key,
+        "device_hash": dev_hash,
+        "avelo_version": version,
+        "hostname_label": platform.node(),
+    }, opener=opener)
+    return _store_response(key, dev_hash, data, now=now)
+
+
+def validate(version="", opener=None, dev_hash=None, now=None):
+    store = load_store()
+    key = str(store.get("license_key") or "")
+    if not key:
+        return status(now=now)
+    dev_hash = dev_hash or device_hash()
+    try:
+        _status, data = _request("POST", "/v1/validate", {
+            "license_key": key,
+            "device_hash": dev_hash,
+            "avelo_version": version,
+        }, opener=opener)
+    except LicenseError as exc:
+        if exc.code in ("license_revoked", "license_expired") or \
+                exc.status == 403:
+            # Turun ke Free, data dan pairing tidak dihapus.
+            store.pop("token", None)
+            store["tier"] = "free"
+            store["features"] = list(TIER_FEATURES["free"])
+            store["reason"] = exc.code
+            store["last_validated"] = time.time() if now is None else now
+            save_store(store)
+            return status(now=now)
+        raise
+    return _store_response(key, dev_hash, data, now=now)
+
+
+def deactivate(opener=None, dev_hash=None):
+    store = load_store()
+    key = str(store.get("license_key") or "")
+    if not key:
+        return status()
+    dev_hash = dev_hash or device_hash()
+    _request("POST", "/v1/deactivate", {
+        "license_key": key, "device_hash": dev_hash}, opener=opener)
+    save_store({"reason": "deactivated"})
+    return status()
+
+
+def _parse_time(value):
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value:
+        text = value.replace("Z", "+00:00")
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(text).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def status(now=None, dev_hash=None, include_owner=False):
+    """Status lisensi lokal tanpa menampilkan key atau token."""
+    now = time.time() if now is None else now
+    store = load_store()
+    result = {
+        "tier": "free",
+        "features": list(TIER_FEATURES["free"]),
+        "expires_at": store.get("expires_at"),
+        "offline_until": store.get("offline_until"),
+        "device_bound": bool(store.get("device_hash")),
+        "device_hash_short": str(store.get("device_hash") or "")[:12],
+        "has_key": bool(store.get("license_key")),
+        "reason": str(store.get("reason") or ""),
+        "last_validated": store.get("last_validated"),
+        "endpoint": endpoint(),
+        "owner_name": "",
+    }
+    token = str(store.get("token") or "")
+    if not token:
+        result["reason"] = result["reason"] or "no_key"
+        return result
+    try:
+        claims = verify_token(
+            token,
+            expected_device_hash=dev_hash or store.get("device_hash"),
+            now=now)
+    except LicenseError as exc:
+        result["reason"] = exc.code
+        return result
+    offline_until = _parse_time(store.get("offline_until")) \
+        or claims.get("exp")
+    if offline_until and now >= offline_until:
+        result["reason"] = "offline_expired"
+        return result
+    result["tier"] = claims["tier"]
+    result["features"] = list(TIER_FEATURES[claims["tier"]])
+    result["reason"] = ""
+    if include_owner and claims["tier"] in ("pro", "team"):
+        result["owner_name"] = _owner_name(
+            {"owner_name": store.get("owner_name")}, claims)
+    return result
+
+
+def has_feature(feature, now=None):
+    return feature in status(now=now)["features"]
+
+
+def refresh_if_due(version="", opener=None, now=None, force=False):
+    """Validasi online saat start dan berkala. Offline tetap jalan
+    sampai offline_until. Kegagalan jaringan tidak menurunkan tier."""
+    now = time.time() if now is None else now
+    store = load_store()
+    if not store.get("license_key"):
+        return status(now=now)
+    last = store.get("last_validated") or 0
+    if not force and now - float(last) < VALIDATE_INTERVAL_SECONDS:
+        return status(now=now)
+    try:
+        return validate(version=version, opener=opener, now=now)
+    except LicenseError as exc:
+        if exc.code == "network_error":
+            return status(now=now)
+        raise
+
+
+def start_background_validation(version=""):
+    """Validasi saat start tanpa memblokir, lalu berkala tiap 6 jam."""
+    def worker():
+        while True:
+            try:
+                refresh_if_due(version=version, force=True)
+            except Exception:
+                pass
+            time.sleep(6 * 3600)
+    thread = threading.Thread(target=worker, daemon=True,
+                              name="avelo-license-validate")
+    thread.start()
+    return thread

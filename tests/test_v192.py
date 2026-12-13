@@ -31,8 +31,8 @@ def sample_ocr():
 
 
 def test_version_192():
-    assert agent.VERSION == "1.9.3"
-    assert agentctl.VERSION == "1.9.3"
+    assert agent.VERSION == "1.9.4"
+    assert agentctl.VERSION == "1.9.4"
 
 
 def test_ocr_parse_offset_and_scale():
@@ -714,9 +714,9 @@ def test_pairing_countdown_ticks_used_expired_key():
         state_provider=lambda: next(states))
     text = out.getvalue()
     assert result == "used"
-    assert "Sisa waktu: 5:00" in text
-    assert "Sisa waktu: 4:59" in text
-    assert "sudah dipakai" in text
+    assert "Menunggu pairing 5:00" in text
+    assert "Menunggu pairing 4:59" in text
+    assert "Pairing Berhasil" in text
     # Baris yang sama, tanpa clear dan tanpa blank.
     assert "\r" in text and "\033[2J" not in text
 
@@ -732,7 +732,7 @@ def test_pairing_countdown_ticks_used_expired_key():
         expires_at=1300, out=out, sleep=lambda seconds: None,
         key_pressed=lambda: True, clock=lambda: 1000.0,
         state_provider=lambda: {"active": True})
-    assert result == "key" and "Timer berhenti" in out.getvalue()
+    assert result == "key" and "Menunggu pairing" in out.getvalue()
 
 
 def test_status_colors_and_no_color():
@@ -810,12 +810,13 @@ def test_pairing_box_bold_code():
 def test_easy_and_advanced_menu_items(monkeypatch):
     easy = [label for label, _ in menu.menu_items("easy")]
     assert easy == ["Start", "Status", "Stop", "Pairing", "Guide",
-                    "Bahasa / Language", "Advanced Mode", "Keluar"]
+                    "Dashboard Pemilik \u2605 PRO", "Lisensi",
+                    "Bahasa / Language", "Advanced Mode", "Help", "Keluar"]
     easy_pending = [label for label, _ in menu.menu_items("easy", pending=1)]
     assert "Permintaan Izin" in easy_pending
     advanced = [label for label, _ in menu.menu_items("advanced")]
     assert "Logs" in advanced and "Pengaturan Izin" in advanced
-    assert advanced[-2:] == ["Easy Mode", "Keluar"]
+    assert advanced[-3:] == ["Easy Mode", "Help", "Keluar"]
     assert "Bahasa / Language" in advanced
     # Nomor inti 1-5 sama di kedua mode, Keluar selalu terakhir.
     assert advanced[:5] == easy[:5]
@@ -824,7 +825,7 @@ def test_easy_and_advanced_menu_items(monkeypatch):
     assert menu.menu_mode() == "advanced"
 
 
-def test_animation_two_seconds_in_place_no_scroll():
+def test_animation_two_half_seconds_in_place_no_scroll():
     import terminal_animation
     now = [0.0]
     out = io.StringIO()
@@ -833,7 +834,7 @@ def test_animation_two_seconds_in_place_no_scroll():
         key_pressed=lambda: False, clock=lambda: now[0],
         terminal_columns=120, terminal_rows=40)
     assert shown is True
-    assert abs(now[0] - 2.0) < 0.01
+    assert abs(now[0] - 2.5) < 0.01
     text = out.getvalue()
     # Splash di tengah layar alternatif, lalu hilang bersih.
     assert "\033[?1049h" in text and "\033[?1049l" in text
@@ -841,7 +842,7 @@ def test_animation_two_seconds_in_place_no_scroll():
     assert "\033[?25l" in text and "\033[?25h" in text
     stats = terminal_animation.render_stats()
     assert stats["frames"] == 48 and stats["columns"] == 96
-    assert stats["target_fps"] == 24 and stats["play_seconds"] == 2.0
+    assert stats["target_fps"] == 19 and stats["play_seconds"] == 2.5
     assert stats["render_seconds"] < 0.5
     # Panel menu animasi ringan sekitar 0,5 detik.
     now = [0.0]
