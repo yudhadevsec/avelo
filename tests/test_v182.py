@@ -87,5 +87,5 @@ def test_cmd_stop_inventory_failure_reports(monkeypatch, tmp_path, capsys):
 
 
 def test_version_182():
-    assert agent.VERSION == "1.9.0"
-    assert agentctl.VERSION == "1.9.0"
+    assert agent.VERSION == "1.9.1"
+    assert agentctl.VERSION == "1.9.1"

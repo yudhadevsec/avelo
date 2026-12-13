@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.9.1
+
+RBAC dan mode izin di CMD, seperti Claude Code.
+
+Baru:
+
+- Role token client: `owner`, `operator`, `viewer`, `auditor`.
+  Pairing bisa menentukan role. Token lama tanpa role tetap
+  operator full scope agar tidak putus.
+- Viewer hanya status dan screenshot.
+  Auditor hanya status, log audit, dan laporan tugas.
+  Operator GUI dan shell sesuai scope.
+  Owner penuh, termasuk atur izin dan token.
+- Mode izin tersimpan lokal di `permissions.json`:
+  `strict`, `balanced` bawaan, dan `free`.
+  Strict meminta persetujuan untuk kuning dan merah,
+  always allow tidak tersedia.
+  Balanced membebaskan hijau, meminta persetujuan untuk kuning,
+  dan memblokir merah.
+  Free membebaskan aksi dalam scope, merah tetap diblokir.
+- Approval muncul di menu `9. Approval` pemilik laptop:
+  tugas, aksi, peminta, role, dan sisa waktu.
+  Pilihan: Allow once, Always allow,
+  Always allow forever, Deny.
+- Always allow berlaku untuk role dan jenis aksi itu
+  selama agent berjalan.
+  Always allow forever tersimpan permanen sampai dicabut.
+- Menu `8. Settings`: pilih mode, lihat izin forever,
+  cabut satu atau semua, bersihkan izin session,
+  lihat role token client.
+- Aksi kontrol langsung operator mengikuti mode izin.
+  Bila perlu approval, respons 403 membawa `approval_id`.
+  Setelah Allow once, coba aksi yang sama sekali lagi.
+- Endpoint `GET /settings` hanya owner atau token admin.
+  Ubah mode dan cabut izin hanya dari loopback token master
+  atau menu lokal, bukan client remote.
+- Semua keputusan approval dan perubahan setting masuk audit.
+  Tidak bisa menyetujui permintaan sendiri.
+  Approval kedaluwarsa tetap berlaku.
+
+Belum ada:
+
+- Klik teks OCR. Endpoint tetap menjawab 501 dengan jujur,
+  tidak menebak posisi teks.
+
 ## 1.9.0
 
 Produk berganti nama menjadi Avelo.

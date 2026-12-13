@@ -99,8 +99,20 @@ tetap terlihat, token tetap tidak dicetak, dan audit log tetap mencatat aksi.
 - Nama agent peminta tidak boleh menjadi nama penentu approval.
 - Approval token hanya bisa diambil pemilik dari laptop ini dengan token master.
 - Approval punya batas waktu. Lewat batas, approval kedaluwarsa.
-- Token client bisa dibatasi scope `read`, `file`, `shell`, `gui`, `admin`.
-  Pairing lama tanpa scope tetap dianggap full scope agar tidak putus.
+- Token client punya role `owner`, `operator`, `viewer`, `auditor`
+  dan scope `read`, `file`, `shell`, `gui`, `admin`.
+  Viewer hanya status dan screenshot.
+  Auditor hanya status, log audit, dan laporan tugas.
+  Pairing lama tanpa role tetap operator full scope agar tidak putus.
+- Mode izin `strict`, `balanced` bawaan, dan `free` tersimpan lokal
+  di `permissions.json`. Jangan commit file itu.
+  Strict meminta approval untuk kuning dan merah.
+  Balanced memblokir merah. Free tetap memblokir merah.
+- Approval diputuskan pemilik di menu CMD.
+  Always allow hanya selama agent jalan.
+  Always allow forever tersimpan sampai dicabut di menu Settings.
+- Ubah mode dan cabut izin hanya dari laptop ini atau menu lokal,
+  bukan dari client remote.
 - Emergency stop mematikan satu token client dan session miliknya.
   Token lain tetap jalan.
 - `tasks.json` dan `device-rules.json` adalah data lokal. Jangan commit.

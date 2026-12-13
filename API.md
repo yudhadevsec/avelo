@@ -347,6 +347,115 @@ File `connor_client.py` menyediakan `connect`, `claim`, `screenshot`,
 `invoke_element`, dan `wait_ui`. Token dibaca dari argumen atau environment
 `AVELO_TOKEN`. `AGENT_REMOTE_TOKEN` tetap diterima.
 
+## Baru di v1.9.1
+
+### RBAC
+
+Token client punya `role` dan `scope`.
+Pairing menentukan role:
+
+```json
+{"minutes":5,"role":"viewer"}
+```
+
+Role dan kemampuan:
+
+| Role | Boleh |
+|---|---|
+| `viewer` | Status dan screenshot saja |
+| `auditor` | Status, log audit `GET /audit`, laporan tugas |
+| `operator` | GUI dan shell sesuai scope |
+| `owner` | Penuh, atur izin dan token |
+
+Scope bawaan viewer dan auditor adalah `read`.
+Scope tidak boleh melewati batas role.
+Token lama tanpa role tetap operator full scope.
+Respons pairing dan `/status` membawa `role`.
+`GET /tokens` membawa role tiap client, hanya untuk owner.
+
+### Mode izin
+
+Mode tersimpan lokal di `permissions.json`.
+Bawaan: `balanced`.
+
+| Mode | Hijau | Kuning | Merah |
+|---|---|---|---|
+| `strict` | Bebas | Approval | Approval |
+| `balanced` | Bebas | Approval | Diblokir |
+| `free` | Bebas | Bebas dalam scope | Diblokir |
+
+Aksi kontrol langsung operator mengikuti mode ini:
+mouse, keyboard, batch, klik UI, shell, launch aplikasi,
+kill proses, kontrol service, upload file, stop agent.
+Owner dengan token master bebas.
+
+Bila perlu approval, respons `403`:
+
+```json
+{"detail":{"error":"approval_required","approval_id":"approval-...",
+"mode":"balanced","role":"operator","action_type":"shell","level":"yellow"}}
+```
+
+Pemilik memutuskan di menu CMD `9. Approval`.
+Setelah Allow once, coba aksi yang sama sekali lagi.
+Always allow berlaku untuk role dan jenis aksi itu
+selama agent berjalan.
+Always allow forever tersimpan permanen sampai dicabut.
+Di mode strict, always allow tidak tersedia.
+
+### Settings dan approval lokal
+
+| Method | Endpoint | Syarat |
+|---|---|---|
+| GET | `/settings` | Owner atau token admin |
+| POST | `/settings/mode` | Loopback token master |
+| POST | `/settings/revoke-forever` | Loopback token master |
+| POST | `/settings/clear-session` | Loopback token master |
+| GET | `/approvals/pending` | Loopback token master |
+| POST | `/approvals/{id}/decide-local` | Loopback token master |
+| GET | `/audit?limit=100` | Role auditor atau owner |
+
+Ubah mode:
+
+```json
+{"mode":"strict"}
+```
+
+Cabut satu izin forever:
+
+```json
+{"role":"operator","action_type":"shell"}
+```
+
+Cabut semua: `{"all":true}`.
+
+Keputusan approval lokal dari menu CMD:
+
+```json
+{"decision":"always_allow_forever","decided_by":"Owner","pin":""}
+```
+
+Nilai `decision`: `allow_once`, `always_allow`,
+`always_allow_forever`, `deny`.
+Bentuk lama `approved: true` dan `approved: false`
+tetap diterima di endpoint decide biasa.
+Tidak bisa menyetujui permintaan sendiri.
+Approval kedaluwarsa tetap berlaku.
+Semua keputusan dan perubahan setting masuk audit.
+
+Menu CMD:
+
+```text
+8. Settings
+9. Approval
+```
+
+Settings memilih mode, melihat dan mencabut izin forever,
+membersihkan izin session, dan melihat role token client.
+Approval menampilkan tugas, aksi, peminta, role, sisa waktu,
+lalu pilihan Allow once, Always allow,
+Always allow forever, Deny.
+
 ## Baru di v1.9.0
 
 ### Screenshot wilayah
@@ -414,8 +523,8 @@ Tugas tidak bisa `complete` selama masih ada item belum selesai.
 ### Klik teks OCR
 
 `POST /ui/find-text` dan `POST /ui/click-text` ada, tetapi
-menjawab 501 di v1.9. Tidak ada mesin OCR offline tanpa installer
-terpisah di bundle ini. Fitur turun ke v1.9.1.
+menjawab 501 di v1.9.1. Tidak ada mesin OCR offline tanpa installer
+terpisah di bundle ini. Fitur menunggu mesin OCR offline yang bersih.
 Pakai screenshot wilayah dan klik koordinat, atau klik elemen UI.
 
 ### MCP adapter

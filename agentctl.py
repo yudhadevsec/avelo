@@ -14,9 +14,13 @@ STARTUP_LOG_FILE = Path(os.environ.get("AGENT_REMOTE_STARTUP_LOG_FILE", BASE_DIR
 AUDIT_FILE = Path(os.environ.get("AGENT_REMOTE_AUDIT_FILE", BASE_DIR / "audit.jsonl"))
 PAIRING_FILE = Path(os.environ.get("AGENT_REMOTE_PAIRING_FILE", BASE_DIR / "pairing.json"))
 CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clients.json"))
+PERMISSIONS_FILE = Path(os.environ.get("AGENT_REMOTE_PERMISSIONS_FILE", BASE_DIR / "permissions.json"))
+TASKS_FILE = Path(os.environ.get("AGENT_REMOTE_TASKS_FILE", BASE_DIR / "tasks.json"))
 WATCHDOG_FILE = Path(os.environ.get("AGENT_REMOTE_WATCHDOG_FILE", BASE_DIR / "watchdog.py"))
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+ROLES = ("owner", "operator", "viewer", "auditor")
+MODES = ("strict", "balanced", "free")
 
 def hidden_subprocess_kwargs(is_windows=None):
     """Kwargs agar helper Windows tidak memunculkan jendela console."""
@@ -382,13 +386,197 @@ def header_info(probe=None):
              "not_answering": "TIDAK MENJAWAB", "stopped": "STOPPED"}[probe["state"]]
     return {"status": label, "address": address,
             "port": data.get("port") or configured_port(),
-            "admin": is_admin(), "probe": probe}
+            "admin": is_admin(), "probe": probe,
+            "mode": data.get("permission_mode") or settings_data().get("mode"),
+            "pending_approvals": data.get("pending_approvals")}
 
 def print_running(data):
     print("Status: RUNNING")
     print("Alamat: %s:%s" % (data.get("bind_host"), data.get("port")))
     print("Admin:", "ya" if data.get("is_admin") else "tidak")
     if data.get("warning"): print("Peringatan:", data["warning"])
+
+def audit_local(action, detail=""):
+    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+             "action": action, "agent": "Owner", "task": "menu lokal",
+             "source": "local", "detail": detail, "result": "ok"}
+    try:
+        with AUDIT_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _permission_store():
+    import rbac
+    return rbac.PermissionStore(PERMISSIONS_FILE)
+
+
+def settings_data():
+    """Setting dari agent bila jalan, else dari file lokal."""
+    port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
+    code, data = request("/settings", base="http://127.0.0.1:%s" % port)
+    if code == 200 and data.get("mode"):
+        return data
+    return _permission_store().settings()
+
+
+def set_permission_mode(mode):
+    mode = str(mode or "").strip().lower()
+    if mode not in MODES:
+        print("Mode tidak dikenal. Pilih strict, balanced, atau free.")
+        return 2
+    port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
+    code, data = request("/settings/mode", "POST", {"mode": mode},
+                         base="http://127.0.0.1:%s" % port)
+    if code != 200:
+        _permission_store().set_mode(mode)
+        audit_local("settings.mode", "mode=%s via=menu" % mode)
+    print("Mode izin:", mode)
+    return 0
+
+
+def revoke_forever(role="", action_type="", all_grants=False):
+    port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
+    code, data = request("/settings/revoke-forever", "POST",
+                         {"role": role, "action_type": action_type,
+                          "all": bool(all_grants)},
+                         base="http://127.0.0.1:%s" % port)
+    if code != 200:
+        data = _permission_store().revoke_forever(
+            "" if all_grants else role, "" if all_grants else action_type)
+        audit_local("settings.revoke_forever",
+                    "role=%s action_type=%s removed=%s via=menu" % (
+                        role, action_type, data.get("removed")))
+    print("Izin forever dicabut:", data.get("removed", 0))
+    return 0
+
+
+def clear_session_grants():
+    port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
+    code, data = request("/settings/clear-session", "POST", {},
+                         base="http://127.0.0.1:%s" % port)
+    if code != 200:
+        print("Agent belum jalan. Izin session hanya hidup selama agent jalan.")
+        return 1
+    print("Izin session dibersihkan:", data.get("removed", 0))
+    return 0
+
+
+def client_roles():
+    clients = read_json(CLIENTS_FILE).get("clients") or []
+    result = []
+    for client in clients:
+        if isinstance(client, dict):
+            result.append({
+                "id": client.get("id"), "name": client.get("name"),
+                "role": client.get("role") or "operator",
+                "scopes": client.get("scopes"),
+                "disabled": bool(client.get("disabled")),
+            })
+    return result
+
+
+def pending_approvals():
+    port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
+    code, data = request("/approvals/pending", base="http://127.0.0.1:%s" % port)
+    if code == 200:
+        return data.get("approvals") or []
+    now = time.time()
+    result = []
+    for approval in read_json(TASKS_FILE).get("approvals") or []:
+        if isinstance(approval, dict) and approval.get("status") == "pending":
+            item = {k: v for k, v in approval.items()
+                    if k not in ("token_hash", "pin")}
+            item["remaining_seconds"] = max(
+                0, int(float(approval.get("expires_at_ts") or 0) - now))
+            result.append(item)
+    return result
+
+
+def decide_approval(approval_id, decision, pin=""):
+    port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
+    code, data = request(
+        "/approvals/%s/decide-local" % approval_id, "POST",
+        {"decision": decision, "decided_by": "Owner", "pin": pin},
+        base="http://127.0.0.1:%s" % port)
+    if code == 200:
+        approval = data.get("approval") or {}
+        print("Approval %s: %s (%s)" % (
+            approval_id, approval.get("status"), approval.get("decision")))
+        return 0
+    print("Keputusan gagal:", data.get("detail") or code or "agent belum jalan")
+    return 1
+
+
+def print_settings():
+    data = settings_data()
+    print("Mode izin:", data.get("mode"))
+    print("Strict: kuning dan merah minta persetujuan, always allow tidak ada.")
+    print("Balanced: hijau bebas, kuning minta persetujuan, merah diblokir.")
+    print("Free: semua dalam scope bebas, merah tetap diblokir.")
+    print()
+    print("Always allow session:")
+    grants = data.get("always_allow") or []
+    if grants:
+        for item in grants:
+            print("- %s / %s" % (item.get("role"), item.get("action_type")))
+    else:
+        print("- Tidak ada.")
+    print("Always allow forever:")
+    grants = data.get("always_allow_forever") or []
+    if grants:
+        for index, item in enumerate(grants, 1):
+            print("%d. %s / %s oleh %s" % (
+                index, item.get("role"), item.get("action_type"),
+                item.get("granted_by") or "Owner"))
+    else:
+        print("- Tidak ada.")
+    print()
+    print("Token client:")
+    clients = client_roles()
+    if clients:
+        for item in clients:
+            print("- %s role=%s scopes=%s%s" % (
+                item.get("name"), item.get("role"),
+                ",".join(item.get("scopes") or []),
+                " disabled" if item.get("disabled") else ""))
+    else:
+        print("- Belum ada pairing.")
+    return data
+
+
+def cmd_settings(args):
+    if getattr(args, "mode", ""):
+        return set_permission_mode(args.mode)
+    if getattr(args, "revoke_all", False):
+        return revoke_forever(all_grants=True)
+    if getattr(args, "revoke", ""):
+        role, _, action_type = args.revoke.partition(":")
+        return revoke_forever(role.strip(), action_type.strip())
+    if getattr(args, "clear_session", False):
+        return clear_session_grants()
+    print_settings()
+    return 0
+
+
+def cmd_approvals(args):
+    approvals = pending_approvals()
+    if not approvals:
+        print("Tidak ada approval menunggu.")
+        return 0
+    for item in approvals:
+        print("- %s task=%s role=%s peminta=%s sisa=%d detik" % (
+            item.get("id"), item.get("task_id") or "-",
+            item.get("role") or "operator", item.get("requested_by"),
+            int(item.get("remaining_seconds") or 0)))
+        print("  aksi:", str(item.get("action") or "")[:200])
+    return 0
+
+
+def cmd_approve(args):
+    return decide_approval(args.approval_id, args.decision, args.pin)
+
 
 def cmd_init(args):
     config = init_config(args.owner_label, args.allowed_ip)
@@ -581,19 +769,23 @@ def normalize_pairing_code(code):
 def pairing_hash(code):
     return hashlib.sha256(normalize_pairing_code(code).encode()).hexdigest()
 
-def create_pairing_code(minutes=5, now=None, scopes=None):
+def create_pairing_code(minutes=5, now=None, scopes=None, role="operator"):
     raw = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
     code = raw[:4] + "-" + raw[4:]
     created = int(time.time() if now is None else now)
     write_json(PAIRING_FILE, {
         "code_hash": pairing_hash(code), "created_at": created,
         "expires_at": created + max(1, int(minutes)) * 60, "attempts": 0, "max_attempts": 5,
-        "scopes": scopes})
+        "scopes": scopes, "role": role})
     return code
 
 def cmd_pair(args):
     minutes = max(1, min(int(getattr(args, "minutes", 5) or 5), 15))
     scopes = [item.strip() for item in str(getattr(args, "scopes", "") or "").split(",") if item.strip()] or None
+    role = str(getattr(args, "role", "") or "operator").strip().lower()
+    if role not in ROLES:
+        print("Role tidak dikenal. Pilih owner, operator, viewer, atau auditor.")
+        return 2
     if not status_data():
         print("Agent belum jalan. Pilih Start dulu, lalu Pairing lagi.")
         return 1
@@ -601,7 +793,9 @@ def cmd_pair(args):
     code = None
     port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
     for base in ["http://127.0.0.1:%s" % port] + agent_urls():
-        status, data = request("/pair/create", "POST", {"minutes": minutes, "scopes": scopes}, base=base)
+        status, data = request("/pair/create", "POST",
+                               {"minutes": minutes, "scopes": scopes, "role": role},
+                               base=base)
         if status == 200 and data.get("code"):
             code = data["code"]
             break
@@ -610,10 +804,11 @@ def cmd_pair(args):
     if not code:
         # Agent versi lama belum punya endpoint ini. Tulis lokal bila izin ada.
         try:
-            code = create_pairing_code(minutes=minutes, scopes=scopes)
+            code = create_pairing_code(minutes=minutes, scopes=scopes, role=role)
         except OSError:
             print("Pairing gagal. Stop lalu Start agent, coba lagi.")
             return 1
+    print("Role:", role)
     print("Kode pairing:", code)
     print("Berlaku %d menit, sekali pakai." % minutes)
     print("Alamat:", agent_url())
@@ -647,12 +842,28 @@ def main(argv=None):
     pair = sub.add_parser("pair", help="buat kode pairing sekali pakai")
     pair.add_argument("--minutes", type=int, default=5)
     pair.add_argument("--scopes", default="", help="read,file,shell,gui,admin")
+    pair.add_argument("--role", default="operator",
+                      help="owner, operator, viewer, auditor")
     pair.set_defaults(func=cmd_pair)
     logs = sub.add_parser("logs", help="lihat log terakhir")
     logs.add_argument("--lines", type=int, default=50); logs.add_argument("--audit", action="store_true")
     logs.set_defaults(func=cmd_logs)
     rotate = sub.add_parser("rotate", help="ganti token"); rotate.add_argument("--yes", action="store_true")
     rotate.set_defaults(func=cmd_rotate)
+    settings = sub.add_parser("settings", help="mode izin dan always allow")
+    settings.add_argument("--mode", default="", help="strict, balanced, free")
+    settings.add_argument("--revoke", default="", help="role:action_type")
+    settings.add_argument("--revoke-all", action="store_true")
+    settings.add_argument("--clear-session", action="store_true")
+    settings.set_defaults(func=cmd_settings)
+    approvals = sub.add_parser("approvals", help="approval menunggu keputusan")
+    approvals.set_defaults(func=cmd_approvals)
+    approve = sub.add_parser("approve", help="putuskan approval dari laptop ini")
+    approve.add_argument("approval_id")
+    approve.add_argument("--decision", required=True,
+                         help="allow_once, always_allow, always_allow_forever, deny")
+    approve.add_argument("--pin", default="")
+    approve.set_defaults(func=cmd_approve)
     version = sub.add_parser("version", help="lihat versi"); version.set_defaults(func=lambda args: print(VERSION) or 0)
     args = parser.parse_args(argv)
     return args.func(args)
