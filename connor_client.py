@@ -1,6 +1,7 @@
-"""Client helper Agent Remote Controller v1.8.2.
+"""Client helper Avelo v1.9.0.
 
-Token dibaca dari argumen atau environment AGENT_REMOTE_TOKEN.
+Token dibaca dari argumen atau environment AVELO_TOKEN.
+AGENT_REMOTE_TOKEN tetap diterima untuk kompatibilitas.
 Token tidak pernah di-hardcode di file ini.
 """
 from __future__ import annotations
@@ -17,9 +18,9 @@ class AgentClient:
     def __init__(self, base_url: str, token: Optional[str] = None,
                  agent_name: str = "Connor", task: str = "Remote GUI"):
         self.base_url = base_url.rstrip("/")
-        self.token = token or os.environ.get("AGENT_REMOTE_TOKEN", "")
+        self.token = token or os.environ.get("AVELO_TOKEN") or os.environ.get("AGENT_REMOTE_TOKEN", "")
         if not self.token:
-            raise ValueError("Token kosong. Isi argumen token atau AGENT_REMOTE_TOKEN.")
+            raise ValueError("Token kosong. Isi argumen token atau AVELO_TOKEN.")
         self.agent_name = agent_name
         self.task = task
 
@@ -66,9 +67,34 @@ class AgentClient:
     def screenshot(self, quality: int = 70) -> bytes:
         return self.request("GET", f"/screenshot?quality={quality}")
 
-    def batch(self, actions: list[dict], stop_on_error: bool = True) -> dict:
-        return self.request("POST", "/actions/batch",
-                            {"actions": actions, "stop_on_error": stop_on_error})
+    def screenshot_region(self, quality: int = 70,
+                          region: Optional[dict] = None) -> bytes:
+        params = {"quality": quality}
+        if region:
+            for key in ("x", "y", "width", "height"):
+                if region.get(key) is not None:
+                    params[key] = region[key]
+        query = urllib.parse.urlencode(params)
+        return self.request("GET", f"/screenshot?{query}")
+
+    def batch(self, actions: list[dict], stop_on_error: bool = True,
+              task_id: str = "") -> dict:
+        body = {"actions": actions, "stop_on_error": stop_on_error}
+        if task_id:
+            body["task_id"] = task_id
+        return self.request("POST", "/actions/batch", body)
+
+    def shell(self, command: str, timeout: int = 30) -> dict:
+        return self.request("POST", "/shell",
+                            {"command": command, "timeout": timeout})
+
+    def find_text(self, text: str, **kwargs) -> dict:
+        kwargs["text"] = text
+        return self.request("POST", "/ui/find-text", kwargs)
+
+    def click_text(self, text: str, **kwargs) -> dict:
+        kwargs["text"] = text
+        return self.request("POST", "/ui/click-text", kwargs)
 
     def ui_tree(self, max_depth: int = 6, max_elements: int = 500,
                 window_title: str = "") -> dict:
@@ -105,6 +131,17 @@ class AgentClient:
 
     def task_report(self, task_id: str) -> dict:
         return self.request("GET", f"/tasks/{task_id}/report")
+
+    def get_task(self, task_id: str) -> dict:
+        return self.request("GET", f"/tasks/{task_id}")
+
+    def set_task_items(self, task_id: str, items: list[dict]) -> dict:
+        return self.request("POST", f"/tasks/{task_id}/items", {"items": items})
+
+    def update_task_item(self, task_id: str, item_id: str, status: str,
+                         evidence: str = "") -> dict:
+        return self.request("POST", f"/tasks/{task_id}/items/{item_id}",
+                            {"status": status, "evidence": evidence})
 
     def live_status(self) -> dict:
         return self.request("GET", "/tasks/live-status")
@@ -144,7 +181,7 @@ class AgentClient:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Client Agent Remote Controller v1.8.2")
+    parser = argparse.ArgumentParser(description="Client Avelo v1.9.0")
     parser.add_argument("base_url", help="Contoh http://100.x.x.x:8765")
     parser.add_argument("--agent", default="Connor")
     parser.add_argument("--task", default="Remote GUI")

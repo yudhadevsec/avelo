@@ -103,7 +103,7 @@ def test_menu_header_and_choices(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     menu.main()
     out = capsys.readouterr().out
-    assert "Agent Remote Controller by yudhadevsec" in out
+    assert "Avelo" in out
     assert "Status: STOPPED" in out
     assert "100.64.1.2:8765" in out
     assert "Admin: ya" in out

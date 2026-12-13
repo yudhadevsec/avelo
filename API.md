@@ -1,8 +1,8 @@
-# API
+# API Avelo
 
-Agent ini memakai HTTP API biasa.
-Tidak terikat Muse atau layanan tertentu.
+HTTP API biasa. Tidak terikat layanan tertentu.
 Agent lain, script, dan aplikasi bisa memakainya.
+Client MCP bisa memakai `avelo_mcp.py`, lihat bagian MCP adapter.
 
 Syarat:
 
@@ -93,7 +93,7 @@ Endpoint ini butuh token, tetapi tidak butuh session.
 | GET | `/inventory` | OS, CPU, RAM, disk, service, proses VM |
 | GET | `/processes?limit=100` | Daftar proses |
 | GET | `/services?limit=100` | Daftar service |
-| GET | `/screenshot?quality=70` | Screenshot JPEG |
+| GET | `/screenshot?quality=70` | Screenshot JPEG, bisa wilayah |
 | GET | `/sessions` | Session aktif dan riwayat singkat |
 | GET | `/update-check` | Cek versi lokal |
 | GET | `/files?path=<path>` | Isi folder yang diizinkan |
@@ -245,7 +245,7 @@ print(status.json()["hostname"], status.json()["is_admin"])
 
 Untuk kontrol, claim session dulu, lakukan aksi, lalu release.
 
-## Baru di v1.7.0
+## v1.7.0
 
 ### Live view WebSocket
 
@@ -286,8 +286,8 @@ Endpoint: `POST /actions/batch`. Butuh token dan session aktif.
 }
 ```
 
-Tipe aksi: `mouse`, `keyboard`, `text`, `keys`, `wait_ms`, `wait_ui`,
-`click_element`, `set_value`, `invoke_element`.
+Tipe aksi: `mouse`, `drag_path`, `keyboard`, `text`, `keys`, `wait_ms`,
+`wait_ui`, `click_element`, `set_value`, `invoke_element`.
 Hasil berisi status tiap aksi. Audit hanya mencatat jumlah dan tipe aksi,
 bukan isi teks yang diketik.
 
@@ -345,15 +345,99 @@ untuk itu screenshot dan koordinat tetap jadi fallback terakhir.
 File `connor_client.py` menyediakan `connect`, `claim`, `screenshot`,
 `live_frames`, `batch`, `ui_tree`, `find`, `click_element`, `set_value`,
 `invoke_element`, dan `wait_ui`. Token dibaca dari argumen atau environment
-`AGENT_REMOTE_TOKEN`.
+`AVELO_TOKEN`. `AGENT_REMOTE_TOKEN` tetap diterima.
 
-## Baru di v1.8.2
+## Baru di v1.9.0
+
+### Screenshot wilayah
+
+```text
+GET /screenshot?quality=70&x=0&y=300&width=1280&height=500
+```
+
+Tanpa `x`, `y`, `width`, `height`: layar penuh, seperti sebelumnya.
+Wilayah dipotong ke batas layar. Wilayah kosong ditolak 400.
+Header respons: `X-Screenshot-X`, `X-Screenshot-Y`,
+`X-Screenshot-Width`, `X-Screenshot-Height`,
+`X-Screen-Width`, `X-Screen-Height`.
+Koordinat layar = koordinat gambar + X dan Y wilayah.
+
+### Drag bertahap
+
+Aksi `drag_path` di `POST /actions/batch`:
+
+```json
+{"type":"drag_path",
+ "points":[[400,300],[400,420],[700,420],[700,300]],
+ "duration_ms":900,"hold_start_ms":150,"hold_end_ms":250,"steps":40}
+```
+
+Titik 2 sampai 12, semua di dalam layar.
+Durasi maks 30000 ms, jeda tahan maks 5000 ms, langkah maks 400.
+Gerakan dibagi rata per ruas. Tombol mouse selalu dilepas,
+termasuk saat error. Hasil berisi titik awal, titik akhir,
+jumlah titik, dan durasi nyata.
+
+### Metrik per aksi
+
+Hasil batch membawa `metrics`: total waktu dan ringkasan per jenis
+aksi berisi `count`, `ms`, `retries`, `failed`.
+Aksi boleh membawa `retries` 0 sampai 2.
+Bila batch membawa `task_id`, metrik dicatat ke tugas itu dan
+muncul sebagai tabel di laporan tugas.
+Metrik tidak berisi teks ketikan, isi layar, atau token.
+
+### Item tugas
+
+Buat tugas dengan daftar item, atau pasang lewat endpoint item:
+
+| Method | Endpoint | Isi |
+|---|---|---|
+| POST | `/tasks/{id}/items` | Pasang daftar item |
+| POST | `/tasks/{id}/items/{item_id}` | Ubah status item |
+| POST | `/tasks/{id}/metrics` | Catat metrik ke tugas |
+
+Status item: `pending`, `running`, `done`, `failed`, `skipped`.
+Item `done` wajib punya `evidence`.
+Detail tugas membawa `items_summary`: sisa item dan item berikutnya.
+Item `done` tidak diulang saat tugas dilanjutkan.
+Tugas tidak bisa `complete` selama masih ada item belum selesai.
+
+```json
+{"items":[{"id":"q1","label":"Soal 1"},{"id":"q2","label":"Soal 2"}]}
+```
+
+```json
+{"status":"done","evidence":"screenshot-q1.jpg"}
+```
+
+### Klik teks OCR
+
+`POST /ui/find-text` dan `POST /ui/click-text` ada, tetapi
+menjawab 501 di v1.9. Tidak ada mesin OCR offline tanpa installer
+terpisah di bundle ini. Fitur turun ke v1.9.1.
+Pakai screenshot wilayah dan klik koordinat, atau klik elemen UI.
+
+### MCP adapter
+
+`avelo_mcp.py` adalah server MCP stdio yang membungkus API ini.
+Tools: `avelo_status`, `avelo_claim`, `avelo_release`,
+`avelo_screenshot`, `avelo_batch`, `avelo_shell`.
+
+```bash
+AVELO_URL=http://100.x.x.x:8765 AVELO_TOKEN=<token> python avelo_mcp.py
+```
+
+Token tetap wajib. Session dan scope token tetap berlaku di agent.
+Adapter tidak mencetak token.
+
+## v1.8.2
 
 Menu `3. Stop` dan `7. Keluar` menghentikan watchdog dan agent milik
 folder ini, menunggu keduanya mati, lalu memverifikasi tidak ada proses
 helper tersisa. Bila masih ada sisa, menu menyebut role dan PID-nya.
 
-## Baru di v1.8.1
+## v1.8.1
 
 Perintah `/shell` dan helper Windows lain jalan tanpa jendela console.
 Menu utama pemilik tetap terlihat. Endpoint success menerima

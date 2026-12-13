@@ -1,3 +1,3 @@
 @echo off
-title Agent Remote Controller by yudhadevsec
+title Avelo
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0menu.ps1"

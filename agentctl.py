@@ -1,4 +1,4 @@
-"""CLI lokal Agent Remote Controller by yudhadevsec."""
+"""CLI lokal Avelo."""
 from __future__ import annotations
 import argparse, hashlib, ipaddress, json, os, secrets, socket, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
@@ -15,7 +15,7 @@ AUDIT_FILE = Path(os.environ.get("AGENT_REMOTE_AUDIT_FILE", BASE_DIR / "audit.js
 PAIRING_FILE = Path(os.environ.get("AGENT_REMOTE_PAIRING_FILE", BASE_DIR / "pairing.json"))
 CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clients.json"))
 WATCHDOG_FILE = Path(os.environ.get("AGENT_REMOTE_WATCHDOG_FILE", BASE_DIR / "watchdog.py"))
-VERSION = "1.8.2"
+VERSION = "1.9.0"
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 def hidden_subprocess_kwargs(is_windows=None):
@@ -429,7 +429,7 @@ def ensure_firewall():
         print("Firewall tidak dibuat: menu tidak jalan sebagai administrator.")
         return
     port = configured_port()
-    name = "Agent Remote Controller by yudhadevsec"
+    name = "Avelo"
     try:
         subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule",
                         "name=" + name], capture_output=True, text=True, timeout=15,
@@ -632,7 +632,7 @@ def cmd_rotate(args):
     print("Pairing lama dicabut. Start agent lagi."); return 0
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="agentctl", description="Agent Remote Controller by yudhadevsec CLI lokal")
+    parser = argparse.ArgumentParser(prog="agentctl", description="Avelo CLI lokal")
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", help="buat config dan token lokal")
     init.add_argument("--owner-label", default=""); init.add_argument("--allowed-ip", action="append", default=[])
