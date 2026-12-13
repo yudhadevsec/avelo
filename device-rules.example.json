@@ -1,0 +1,8 @@
+{
+  "rules": [
+    "VM boot dari hard disk, bukan ISO installer.",
+    "Keyboard guest English (United States) saja.",
+    "DC jangan restart tanpa snapshot.",
+    "OPNsense harus hidup sebelum tes jalur VLAN."
+  ]
+}
