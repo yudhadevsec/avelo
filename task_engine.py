@@ -1,4 +1,4 @@
-"""Task queue, policy, approval, watchdog, verifier, dan laporan v1.8.1.
+"""Task queue, policy, approval, watchdog, verifier, dan laporan v1.8.2.
 
 Modul ini tidak menjalankan aksi laptop sendiri. Executor tetap memakai API
 v1.7. Modul ini mencatat tugas, pagar policy, approval, checkpoint,

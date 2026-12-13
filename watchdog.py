@@ -1,6 +1,6 @@
 """Watchdog Agent Remote Controller by yudhadevsec."""
 from __future__ import annotations
-import os, subprocess, sys, time
+import os, signal, subprocess, sys, time
 from collections import deque
 from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
@@ -38,6 +38,14 @@ def main():
     PID_FILE.parent.mkdir(parents=True, exist_ok=True)
     PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
     restarts = deque(); child = None
+    def _terminate(signum, frame):
+        if child and child.poll() is None:
+            child.terminate()
+        raise KeyboardInterrupt
+    try:
+        signal.signal(signal.SIGTERM, _terminate)
+    except (OSError, ValueError):
+        pass
     try:
         while True:
             log("start agent")
@@ -57,7 +65,10 @@ def main():
                 return 1
             restarts.append(now); time.sleep(2)
     except KeyboardInterrupt:
-        if child and child.poll() is None: child.terminate()
+        if child and child.poll() is None:
+            child.terminate()
+            try: child.wait(timeout=5)
+            except subprocess.TimeoutExpired: child.kill()
         return 0
     finally:
         try:

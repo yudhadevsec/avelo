@@ -66,7 +66,7 @@ def load_agent(tmp_path, monkeypatch):
 
 def test_success_message_and_detail_aliases(tmp_path, monkeypatch):
     agent = load_agent(tmp_path, monkeypatch)
-    assert agent.VERSION == "1.8.1"
+    assert agent.VERSION == "1.8.2"
     assert_hidden(agent.hidden_subprocess_kwargs(True))
     assert agent.hidden_subprocess_kwargs(False) == {}
 

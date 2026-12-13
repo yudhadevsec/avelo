@@ -15,7 +15,7 @@ AUDIT_FILE = Path(os.environ.get("AGENT_REMOTE_AUDIT_FILE", BASE_DIR / "audit.js
 PAIRING_FILE = Path(os.environ.get("AGENT_REMOTE_PAIRING_FILE", BASE_DIR / "pairing.json"))
 CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clients.json"))
 WATCHDOG_FILE = Path(os.environ.get("AGENT_REMOTE_WATCHDOG_FILE", BASE_DIR / "watchdog.py"))
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 def hidden_subprocess_kwargs(is_windows=None):
@@ -199,6 +199,137 @@ def stop_pid(pid):
         os.kill(pid, 15); return True
     except OSError:
         return False
+
+def _norm_path_text(value):
+    return str(value or "").replace("\\", "/").strip().strip('"').lower().rstrip("/")
+
+def process_role(proc, base_dir=None):
+    """Kenali helper milik folder ini dari executable dan command line."""
+    base = _norm_path_text(base_dir or BASE_DIR)
+    exe = _norm_path_text(proc.get("executable") or proc.get("ExecutablePath"))
+    cmd = _norm_path_text(proc.get("command_line") or proc.get("CommandLine"))
+    for role, script in (("watchdog", "watchdog.py"), ("agent", "agent.py"), ("menu", "menu.py")):
+        script_path = base + "/" + script
+        if script_path in cmd:
+            return role
+    # Runtime di folder ini saja tidak cukup: menu juga memakainya. Tanpa
+    # nama script yang jelas, jangan sentuh proses itu.
+    return ""
+
+def list_processes():
+    """Inventaris proses. Windows lewat CIM tersembunyi, Linux lewat /proc."""
+    if os.name == "nt":
+        script = ("Get-CimInstance Win32_Process | Select-Object ProcessId,ExecutablePath,CommandLine "
+                  "| ConvertTo-Json -Compress")
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                 "-ExecutionPolicy", "Bypass", "-Command", script],
+                capture_output=True, text=True, timeout=20, **hidden_subprocess_kwargs())
+            if result.returncode != 0 or not result.stdout.strip():
+                return None
+            data = json.loads(result.stdout)
+            if isinstance(data, dict):
+                data = [data]
+            return [{"pid": int(item.get("ProcessId") or 0),
+                     "executable": item.get("ExecutablePath") or "",
+                     "command_line": item.get("CommandLine") or ""} for item in data]
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+    processes = []
+    proc_root = Path("/proc")
+    if not proc_root.exists():
+        return None
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmd = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+            exe = os.readlink(entry / "exe")
+        except OSError:
+            continue
+        processes.append({"pid": int(entry.name), "executable": exe, "command_line": cmd})
+    return processes
+
+def own_helper_processes(processes=None, base_dir=None, exclude_pid=None):
+    if processes is None:
+        processes = list_processes()
+    if processes is None:
+        return None
+    exclude_pid = os.getpid() if exclude_pid is None else exclude_pid
+    found = []
+    for proc in processes:
+        pid = int(proc.get("pid") or 0)
+        if not pid or pid == exclude_pid:
+            continue
+        role = process_role(proc, base_dir)
+        if role:
+            found.append({**proc, "pid": pid, "role": role})
+    order = {"watchdog": 0, "agent": 1, "menu": 2}
+    return sorted(found, key=lambda item: (order.get(item["role"], 9), item["pid"]))
+
+def wait_pid_exit(pid, timeout=5):
+    deadline = time.time() + max(0, timeout)
+    while time.time() < deadline:
+        if not pid_alive(pid):
+            return True
+        time.sleep(0.1)
+    return not pid_alive(pid)
+
+def terminate_pid(pid, timeout=5):
+    if not pid_alive(pid):
+        return True
+    stop_pid(pid)
+    if wait_pid_exit(pid, timeout):
+        return True
+    if os.name != "nt":
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+        return wait_pid_exit(pid, 2)
+    return False
+
+def stop_own_helpers(timeout=10, processes_provider=None, terminator=None):
+    """Matikan watchdog lalu agent milik folder ini, tunggu, lalu verifikasi.
+
+    PID file hanya petunjuk. Proses hanya disentuh bila command line-nya
+    menunjuk agent.py/watchdog.py di folder ini, jadi PID basi yang sudah
+    dipakai proses lain tidak ikut terbunuh. Menu lain dilaporkan sebagai
+    sisa, tidak dibunuh.
+    """
+    provider = processes_provider or list_processes
+    terminate = terminator or terminate_pid
+    deadline = time.time() + max(1, timeout)
+    stopped = []
+    inventory_ok = True
+    while True:
+        processes = provider()
+        if processes is None:
+            inventory_ok = False
+            break
+        helpers = own_helper_processes(processes)
+        targets = [item for item in helpers if item["role"] in ("watchdog", "agent")]
+        if not targets:
+            remaining = helpers
+            break
+        for item in targets:
+            if terminate(item["pid"]):
+                stopped.append(item)
+        if time.time() >= deadline:
+            processes = provider()
+            remaining = own_helper_processes(processes) if processes is not None else targets
+            break
+        time.sleep(0.2)
+    if not inventory_ok:
+        # Inventaris gagal: jangan bunuh PID yang tidak terverifikasi.
+        remaining = []
+        for path, role in ((WATCHDOG_PID_FILE, "watchdog"), (PID_FILE, "agent")):
+            pid = read_pid(path)
+            if pid and pid_alive(pid):
+                remaining.append({"pid": pid, "role": role, "command_line": "", "executable": ""})
+    return {"stopped": stopped, "remaining": remaining, "inventory_ok": inventory_ok}
+
 
 def clean_runtime_files():
     for path in (PID_FILE, WATCHDOG_PID_FILE, STATE_FILE):
@@ -408,8 +539,7 @@ def cmd_start(args):
         time.sleep(0.25)
     # Gagal: jangan tinggalkan watchdog yang restart tanpa kendali.
     try:
-        if child.poll() is None:
-            stop_pid(child.pid)
+        stop_own_helpers(timeout=10)
     except Exception:
         pass
     log_handle.close(); clean_runtime_files()
@@ -418,36 +548,18 @@ def cmd_start(args):
     return 1
 
 def cmd_stop(args):
-    stopped = False
-    for _ in range(2):
-        for path in (WATCHDOG_PID_FILE, PID_FILE):
-            pid = read_pid(path)
-            if pid and stop_pid(pid): stopped = True
-        if not pid_alive(read_pid(WATCHDOG_PID_FILE)):
-            break
-        time.sleep(0.3)
-    if not stopped and status_data():
-        code, _ = request("/session/claim", "POST", {"agent": "Owner", "task": "stop CLI"})
-        if code == 200:
-            code, _ = request("/agent/stop", "POST", {})
-            stopped = code == 200
-    if stopped:
-        # Tunggu port benar-benar lepas, jangan sampai header salah baca
-        # agent yang sedang shutdown sebagai agent lama.
-        port = configured_port()
-        hosts = [h for h in (detect_tailscale_ip(), "127.0.0.1") if h]
-        deadline = time.time() + 8
-        while time.time() < deadline:
-            if not any(port_listening(host, port) for host in hosts):
-                break
-            # Watchdog sempat restart agent: bunuh lagi.
-            for path in (WATCHDOG_PID_FILE, PID_FILE):
-                pid = read_pid(path)
-                if pid and pid_alive(pid):
-                    stop_pid(pid)
-            time.sleep(0.3)
+    result = stop_own_helpers(timeout=max(1, int(getattr(args, "timeout", 10) or 10)))
+    remaining = result["remaining"]
+    if remaining:
+        print("Agent belum berhenti bersih. Proses dari folder ini masih jalan:")
+        for item in remaining:
+            print("- %s PID %s" % (item["role"], item["pid"]))
+        if not result["inventory_ok"]:
+            print("Inventaris proses gagal dibaca, jadi PID lama tidak dibunuh tanpa verifikasi.")
+        print("Tutup proses itu dari Task Manager, lalu coba Stop lagi.")
+        return 1
     clean_runtime_files()
-    print("Agent berhenti." if stopped else "Status: STOPPED")
+    print("Agent dan watchdog berhenti. Tidak ada proses helper tersisa dari folder ini.")
     return 0
 
 def cmd_logs(args):
@@ -531,7 +643,7 @@ def main(argv=None):
                        help="hentikan agent lama yang memakai port")
     start.set_defaults(func=cmd_start)
     status = sub.add_parser("status", help="cek status agent"); status.set_defaults(func=cmd_status)
-    stop = sub.add_parser("stop", help="hentikan agent"); stop.set_defaults(func=cmd_stop)
+    stop = sub.add_parser("stop", help="hentikan agent dan watchdog"); stop.add_argument("--timeout", type=int, default=10); stop.set_defaults(func=cmd_stop)
     pair = sub.add_parser("pair", help="buat kode pairing sekali pakai")
     pair.add_argument("--minutes", type=int, default=5)
     pair.add_argument("--scopes", default="", help="read,file,shell,gui,admin")

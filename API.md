@@ -347,6 +347,12 @@ File `connor_client.py` menyediakan `connect`, `claim`, `screenshot`,
 `invoke_element`, dan `wait_ui`. Token dibaca dari argumen atau environment
 `AGENT_REMOTE_TOKEN`.
 
+## Baru di v1.8.2
+
+Menu `3. Stop` dan `7. Keluar` menghentikan watchdog dan agent milik
+folder ini, menunggu keduanya mati, lalu memverifikasi tidak ada proses
+helper tersisa. Bila masih ada sisa, menu menyebut role dan PID-nya.
+
 ## Baru di v1.8.1
 
 Perintah `/shell` dan helper Windows lain jalan tanpa jendela console.

@@ -32,7 +32,7 @@ def show_header():
     print("6. Rotate Token")
     print("7. Keluar")
     print()
-    print("Keluar menu menghentikan agent.")
+    print("Keluar menu menghentikan agent dan watchdog.")
     return info
 
 
@@ -73,7 +73,7 @@ def main():
         elif choice == "2":
             agentctl.cmd_status(SimpleNamespace())
         elif choice == "3":
-            agentctl.cmd_stop(SimpleNamespace())
+            agentctl.cmd_stop(SimpleNamespace(timeout=10))
         elif choice == "4":
             agentctl.cmd_pair(SimpleNamespace(minutes=5))
         elif choice == "5":
@@ -81,17 +81,19 @@ def main():
         elif choice == "6":
             do_rotate()
         elif choice == "7":
-            agentctl.cmd_stop(SimpleNamespace())
-            print("Keluar.")
-            return 0
+            result = agentctl.cmd_stop(SimpleNamespace(timeout=10))
+            if result == 0:
+                print("Keluar. Folder agent sudah tidak dikunci proses helper.")
+            else:
+                print("Keluar, tapi folder agent mungkin masih dikunci proses di atas.")
+            return result
         else:
             print("Pilihan tidak valid.")
         print()
         try:
             input("Enter untuk lanjut")
         except (EOFError, KeyboardInterrupt):
-            agentctl.cmd_stop(SimpleNamespace())
-            return 0
+            return agentctl.cmd_stop(SimpleNamespace(timeout=10))
 
 
 if __name__ == "__main__":

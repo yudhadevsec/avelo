@@ -28,7 +28,8 @@ Syaratnya: masuk tailnet yang sama dan punya token yang sah.
 5. Pilih `4. Pairing`. Beri kode pairing ke agent yang akan terhubung.
 
 Window menu harus tetap terbuka.
-Keluar dari menu akan menghentikan agent.
+Keluar dari menu akan menghentikan agent dan watchdog, lalu
+memverifikasi tidak ada proses helper tersisa dari folder ini.
 
 ## Menu
 
@@ -62,6 +63,13 @@ Laptop Intan dan Pedro belum dipasang.
 Live view dan semua aksi kontrol butuh token valid dan session aktif.
 Detail ada di [API.md](API.md).
 
+## Baru di v1.8.2
+
+- Menu `3. Stop` dan `7. Keluar` menghentikan watchdog dulu, lalu agent,
+  menunggu keduanya benar-benar mati, dan memverifikasi tidak ada proses
+  helper tersisa dari folder ini. Folder agent jadi bisa dihapus setelah
+  keluar. PID basi yang sudah dipakai proses lain tidak ikut dibunuh.
+
 ## Baru di v1.8.1
 
 - Helper Windows jalan tersembunyi. Perintah `/shell`, PowerShell UI
@@ -93,10 +101,5 @@ Detail ada di [API.md](API.md).
 API v1.7 tetap dipakai untuk kontrol laptop. Task queue v1.8 mencatat dan
 memagari pekerjaan di atas API itu.
 
-Status uji v1.8.1: test Linux lulus. Patch jendela tersembunyi belum
+Status uji v1.8.2: test Linux lulus. Cleanup Stop/Keluar belum
 terverifikasi di Windows asli sampai dites di laptop pemilik.
-
-
-## Versi dan download
-
-Lihat [CHANGELOG.md](CHANGELOG.md) untuk daftar versi, branch, tag, paket ZIP, dan SHA256. Paket ZIP tiap versi tersedia sebagai asset GitHub Release pada tag versinya.
