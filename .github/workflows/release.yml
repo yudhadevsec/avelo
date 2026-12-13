@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest httpx
+
+      - name: Check playbook catalog
+        run: python scripts/build_playbook_catalog.py --check
+
+      - name: Run tests
+        env:
+          AVELO_NO_UPDATE_CHECK: "1"
+        run: python -m pytest tests -q
+
+      - name: Build bundled runtime
+        shell: pwsh
+        run: |
+          $version = "3.12.8"
+          $url = "https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip"
+          Invoke-WebRequest $url -OutFile python-embed.zip
+          Expand-Archive python-embed.zip -DestinationPath runtime
+          $pth = Get-ChildItem runtime -Filter "python*._pth" | Select-Object -First 1
+          $lines = Get-Content $pth.FullName
+          $lines = $lines -replace "^#import site", "import site"
+          if ($lines -notcontains "Lib\site-packages") {
+            $lines += "Lib\site-packages"
+          }
+          Set-Content $pth.FullName $lines
+          New-Item -ItemType Directory -Force runtime\Lib\site-packages | Out-Null
+          python -m pip install --target runtime\Lib\site-packages -r requirements.txt
+          if (-not (Test-Path runtime\python.exe)) { throw "runtime/python.exe missing" }
+          if (-not (Test-Path runtime\pythonw.exe)) { throw "runtime/pythonw.exe missing" }
+
+      - name: Build release zip
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          python scripts/build_release.py --version $version --out dist
+          $zip = "dist/Avelo-v$version.zip"
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  Avelo-v$version.zip" | Out-File -Encoding ascii "dist/Avelo-v$version.zip.sha256"
+          Write-Host "SHA256 $hash"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Avelo-*.zip
+            dist/Avelo-*.zip.sha256
+          generate_release_notes: true
