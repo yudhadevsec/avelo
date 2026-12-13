@@ -20,7 +20,7 @@ if (-not (Test-Admin)) {
 if (-not (Test-Path $Python)) {
     Write-Host "Runtime tidak ditemukan: $Python"
     Write-Host "Unzip ulang paketnya, jangan pindahkan Start.bat keluar folder."
-    Read-Host "Enter untuk keluar"
+    Start-Sleep -Seconds 3
     exit 1
 }
 

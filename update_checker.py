@@ -39,7 +39,7 @@ PRESERVED_FILES = (
     "token.txt", "config.json", "state.json", "pairing.json",
     "clients.json", "tasks.json", "permissions.json",
     "device-rules.json", "language.txt", "menu-mode.txt",
-    "update-cache.json", "playbook-candidates.json",
+    "update-cache.json", "license.json", "playbook-candidates.json",
     "learned-playbooks.json", "navigation-map.json",
     "agent.log", "audit.jsonl", "sessions.jsonl", "startup.log",
 )

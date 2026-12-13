@@ -1,5 +1,69 @@
 # Changelog
 
+## 1.9.4
+
+License client for the freemium tiers. Free works without a key.
+Pro and Team activate through the license server, bound to one
+laptop, with a signed token verified locally, offline grace,
+periodic online validation, and a License menu in Easy and
+Advanced Mode in English and Indonesia.
+
+### New
+
+- `license_client.py`: activate, validate, deactivate, health,
+  and public key against `https://licenseavelo.tamadev.biz.id`.
+  JWT EdDSA verified with a bundled public key and a pure Python
+  Ed25519 verifier. Bad signature, expired token, unknown tier,
+  and another laptop token are refused.
+- Tiers with exact server feature names: Free, Pro, Team.
+  OCR, layered detection, custom playbook import, and the owner
+  dashboard need Pro. Refusals return 402 `license_required`.
+- Device hash from MachineGuid and board identity, salted per
+  install. Raw machine data is never sent.
+- Key and token stored in the user config folder outside the
+  install folder, so zip updates do not overwrite them. Revoked
+  or expired keys return to Free with a short reason. Data and
+  pairing stay.
+- Validation online at start in the background and periodically.
+  Offline Pro works until `offline_until`, then returns to Free.
+- Menu clean and clear: names only, every item explained with a short
+  explanation in a new Help menu, English and Indonesia. Help is
+  grouped (Basics, Permissions and Playbooks, Account and More,
+  Notes) in two aligned columns with space between groups, and its
+  prompt matches the only choice, Back. The License prompt now
+  matches its real choices too.
+  Account Free, Pro bright purple, Team bright orange in the
+  header, owner name greeting by time of day when the server
+  sends a name, and connection, Permission Type, and pending
+  requests in one line. Label is ★ PRO without an asterisk
+  and disappears once active. Loading bar for license and
+  update work. Pairing waiting yellow, success bright green,
+  key press asks replace or cancel [y/N]. Errors show the next
+  step. Start.bat opens the menu by itself after a 2.5 second
+  splash, no manual Enter.
+- `agentctl license` status, activate, validate, deactivate.
+  `GET /license` and license summary in status, without key or
+  token. Docs in `docs/LICENSE.md` and `docs/LICENSE.id.md`.
+
+### Fixed
+
+- `GET /update-check`, `POST /update-check/skip`, and
+  `agentctl update` now need Pro `priority_update`, the same as
+  the menu. The menu only checks for updates on open for Pro.
+- `GET /playbooks/custom` and `agentctl playbooks --custom`,
+  `--validate`, and `--import` now need Pro `custom_playbook`.
+  Playbook lists, select, and ensure hide custom playbooks on
+  Free instead of showing them.
+- Keyboard text presses Shift, Ctrl, and Alt from the keyboard
+  layout, so a colon no longer becomes a semicolon and capital
+  letters stay capital. Characters missing from the layout are
+  refused before typing starts.
+- The main menu repeats the last result above the next prompt,
+  so a short message is not buried by the long menu redraw.
+- The owner dashboard reuses its open tab through local CDP
+  when available instead of opening another tab.
+
+
 ## 1.9.3
 
 Update notification, on demand playbooks, navigation map, visual

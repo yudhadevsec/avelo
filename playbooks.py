@@ -304,6 +304,7 @@ def _score_entry(entry: dict, task_text: str) -> int:
 
 def select_playbooks(task_text: str, catalog: Optional[dict] = None,
                      custom_dir: Optional[Path] = None,
+                     include_custom: bool = True,
                      **kwargs) -> list[dict]:
     """Playbook yang cocok untuk tugas, skor tertinggi dulu.
 
@@ -312,7 +313,7 @@ def select_playbooks(task_text: str, catalog: Optional[dict] = None,
     """
     scored = []
     custom_ids = set()
-    if catalog is None:
+    if include_custom and catalog is None:
         for entry in list_custom_playbooks(custom_dir):
             if not entry.get("valid"):
                 continue
@@ -371,14 +372,15 @@ def _parse_verified(raw: bytes, entry: dict) -> dict:
 def ensure_playbook(query: str, catalog: Optional[dict] = None,
                     cache_dir: Optional[Path] = None,
                     fetcher: Optional[Callable] = None,
-                    allow_network: bool = True, **kwargs) -> dict:
+                    allow_network: bool = True,
+                    include_custom: bool = True, **kwargs) -> dict:
     """Pastikan satu playbook tersedia, unduh bila belum cache.
 
     query boleh id, nama aplikasi, atau teks tugas. Hanya
     playbook yang dibutuhkan yang diunduh.
     """
     cache_dir = Path(cache_dir or CACHE_DIR)
-    if catalog is None:
+    if include_custom and catalog is None:
         custom = _custom_entry_for(query, kwargs.get("custom_dir"))
         if custom is not None:
             book = custom["playbook"]

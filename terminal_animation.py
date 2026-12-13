@@ -33,7 +33,8 @@ ASPECT = (LOGO_CROP[3] - LOGO_CROP[1]) / (LOGO_CROP[2] - LOGO_CROP[0])
 TRANSPARENT_MAX = 18
 _frame_cache = {}
 _panel_cache = None
-FRAME_SECONDS = 2 / 48  # 48 frame tampil tepat sekitar 2 detik
+FRAME_SECONDS = 2.5 / 48  # splash 2,5 detik, lalu menu sendiri
+PANEL_FRAME_SECONDS = 0.5 / 12  # panel menu ringan 0,5 detik
 
 
 def enable_ansi():
@@ -253,7 +254,7 @@ def show_panel_animation(out=None, sleep=time.sleep, key_pressed=None,
                 stream.write("\033[%dA" % rows)
             stream.write("\r" + frame + "\r\n")
             stream.flush()
-            wait = started + (index + 1) * FRAME_SECONDS - clock()
+            wait = started + (index + 1) * PANEL_FRAME_SECONDS - clock()
             if wait > 0:
                 sleep(wait)
     finally:
