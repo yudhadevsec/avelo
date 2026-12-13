@@ -1,0 +1,15 @@
+runtime/
+dist/
+token.txt
+config.json
+pairing.json
+clients.json
+state.json
+*.pid
+*.log
+*.jsonl
+*.tmp
+.env
+__pycache__/
+tasks.json
+device-rules.json
