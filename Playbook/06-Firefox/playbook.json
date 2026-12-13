@@ -1,0 +1,92 @@
+{
+  "id": "firefox",
+  "name": "Mozilla Firefox",
+  "version": "1.0.0",
+  "app": "Mozilla Firefox",
+  "folder": "06-Firefox",
+  "aliases": [
+    "firefox",
+    "mozilla firefox"
+  ],
+  "keywords": [
+    "firefox",
+    "mozilla",
+    "browser firefox",
+    "tab firefox",
+    "gambar",
+    "video tab"
+  ],
+  "window_titles": [
+    "Mozilla Firefox"
+  ],
+  "launch": {
+    "command": "firefox.exe",
+    "direct_first": "UI tree, then OCR text click"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "open",
+      "action": "Open Firefox or reuse the running window",
+      "element": "Firefox window",
+      "detection": "ui_tree",
+      "evidence": "Window title ends with Mozilla Firefox"
+    },
+    {
+      "id": "navigate",
+      "action": "Type the address or search in the address bar",
+      "element": "Address bar",
+      "detection": "ui_tree",
+      "evidence": "Tab title shows the target page"
+    },
+    {
+      "id": "tabs",
+      "action": "Use exact standalone tab words for search tabs",
+      "element": "Tab word such as Video or Gambar",
+      "detection": "ocr",
+      "evidence": "Clicked tab is highlighted, not a longer phrase"
+    },
+    {
+      "id": "verify",
+      "action": "Verify page text after the action",
+      "element": "Result heading or text",
+      "detection": "ocr",
+      "evidence": "OCR reads the expected text"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Search with exact tabs",
+      "steps": [
+        "Search from the address bar",
+        "Click the standalone tab word, never a longer phrase",
+        "Verify the results page"
+      ],
+      "evidence": [
+        "Highlighted tab",
+        "Result text"
+      ]
+    },
+    {
+      "name": "Open a result page",
+      "steps": [
+        "Find the result text with OCR",
+        "Click only an unambiguous candidate",
+        "Verify the page heading"
+      ],
+      "evidence": [
+        "Page heading text"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Tab title",
+    "Expected page text"
+  ],
+  "notes": "A word inside a longer phrase is not the tab. Refuse ambiguous OCR clicks."
+}

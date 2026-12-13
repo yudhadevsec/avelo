@@ -160,6 +160,37 @@ and the audit log still records actions.
   The hash does not reveal screen content,
   but it is still local operational data.
 
+## Updates, Playbooks, and Dashboard
+
+- Update checks read GitHub Releases at most once a day.
+  The read only token comes from `AVELO_GITHUB_TOKEN` or the
+  local update config outside the package. It is never inside
+  the package, the update cache, or a log. Without a token, a
+  private repo check fails honestly. Nothing is guessed.
+- A downloaded update is verified against the SHA256 digest in
+  the release. No digest or a hash mismatch means refusal.
+  Install needs explicit owner approval and goes to a new
+  folder. The old folder stays for rollback. Local token,
+  config, pairing, and state files are copied from the old
+  folder, never taken from the downloaded zip. Zip entries with
+  path traversal or symlinks are refused.
+- Playbooks are downloaded on demand, one at a time, from the
+  repo or the owner configured mirror. SHA256 and size from
+  `Playbook/catalog.json` are verified before use and before
+  caching in `playbooks-cache/`. A mismatch is refused and not
+  cached. Offline with no cache fails honestly. Playbook steps
+  are guidance for the agent. They do not bypass session,
+  Access Level, scope, or Permission Type checks.
+- Learned playbook candidates need verified evidence and owner
+  approval before they become permanent. Nothing learns itself
+  into a permanent playbook.
+- The owner dashboard is loopback only. Requests from the
+  tailnet or anywhere else get `403`. Decisions need the owner
+  token typed into the form, plus PIN when set. The token never
+  goes in the URL or a cookie, responses are no-store, and the
+  page has a strict content security policy. Never port forward
+  the dashboard or the agent to the public internet.
+
 ## Local Files
 
 These files hold local state. Never commit or share them:
@@ -167,6 +198,8 @@ These files hold local state. Never commit or share them:
 - Token, config, and pairing files
 - `permissions.json`, `tasks.json`, and `device-rules.json`
 - `language.txt` and the menu mode file
+- `update-cache.json`, `playbooks-cache/`, `playbook-candidates.json`,
+  `learned-playbooks.json`, and `navigation-map.json`
 - `audit.jsonl`, `sessions.jsonl`, `agent.log`, and `startup.log`
 
 ## Reporting a Problem

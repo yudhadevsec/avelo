@@ -1,0 +1,91 @@
+{
+  "id": "chrome",
+  "name": "Google Chrome",
+  "version": "1.0.0",
+  "app": "Google Chrome",
+  "folder": "05-Chrome",
+  "aliases": [
+    "chrome",
+    "google chrome"
+  ],
+  "keywords": [
+    "chrome",
+    "google chrome",
+    "browser chrome",
+    "google search",
+    "cari di google",
+    "tab chrome"
+  ],
+  "window_titles": [
+    "Google Chrome"
+  ],
+  "launch": {
+    "command": "chrome.exe",
+    "direct_first": "Browser CDP on localhost when active"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "open",
+      "action": "Open Chrome or reuse the running window",
+      "element": "Chrome window",
+      "detection": "ui_tree",
+      "evidence": "Window title ends with Google Chrome"
+    },
+    {
+      "id": "navigate",
+      "action": "Type the address or search in the address bar",
+      "element": "Address bar",
+      "detection": "cdp",
+      "evidence": "Tab title or URL shows the target"
+    },
+    {
+      "id": "find",
+      "action": "Find page elements through CDP first, then UI tree, then OCR",
+      "element": "Target text or button",
+      "detection": "cdp",
+      "evidence": "Element text matches the target"
+    },
+    {
+      "id": "verify",
+      "action": "Verify page text after the action",
+      "element": "Result heading or text",
+      "detection": "ocr",
+      "evidence": "OCR or CDP reads the expected text"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Search and open a result",
+      "steps": [
+        "Navigate with the address bar",
+        "Find the result through CDP, UI tree, then OCR",
+        "Open it and verify the page heading"
+      ],
+      "evidence": [
+        "Tab title",
+        "Page heading text"
+      ]
+    },
+    {
+      "name": "Work with tabs",
+      "steps": [
+        "List tabs through CDP when active",
+        "Switch to the exact tab title"
+      ],
+      "evidence": [
+        "Active tab title"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Tab title or URL",
+    "Expected page text"
+  ],
+  "notes": "CDP is localhost only. Never solve a captcha. Stop and report it."
+}

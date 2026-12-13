@@ -31,19 +31,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 import browser_cdp
+import dashboard
 import detection
+import i18n
+import navigation
 import ocr_windows
+import playbooks
 import rbac
 import task_engine
 import ui_automation
+import update_checker
+import verify as visual_verify
 
-VERSION = "1.9.2"
+VERSION = "1.9.3"
 BASE_DIR = Path(__file__).resolve().parent
 IS_WINDOWS = platform.system() == "Windows"
 STARTED_AT = time.time()
@@ -1385,6 +1391,8 @@ def inventory() -> dict:
 
 
 TASK_STORE = task_engine.TaskStore(TASKS_FILE, DEVICE_RULES_FILE, permission_store=PERMISSION_STORE)
+PLAYBOOK_STORE = playbooks.PlaybookStore()
+NAVIGATION_MAP = navigation.NavigationMap()
 
 app = FastAPI(title="Avelo", version=VERSION, docs_url=None, redoc_url=None)
 app.add_middleware(
@@ -1553,6 +1561,9 @@ def status(auth: dict = Depends(require_capability("status"))):
         "permission_mode": PERMISSION_STORE.mode(),
         "pending_approvals": len(TASK_STORE.pending_approvals()),
         "detection_layers": list(detection.LAYERS),
+        "dashboard_url": "http://127.0.0.1:%s/dashboard" % PORT,
+        "features": ["update_checker", "playbooks", "navigation",
+                     "visual_verify", "owner_dashboard"],
         "tasks": TASK_STORE.live_status(),
         "warning": warning,
     }
@@ -1574,25 +1585,448 @@ def get_services(limit: int = 100, auth: dict = Depends(require_capability("inve
 
 
 @app.get("/update-check")
-def update_check(auth: dict = Depends(require_capability("inventory"))):
-    latest = VERSION
+def update_check(force: bool = False, lang: str = "",
+                 auth: dict = Depends(require_capability("inventory"))):
+    """Cek GitHub Releases, maksimal sehari sekali tanpa force.
+
+    Repo private tanpa token baca gagal jujur dengan pesan
+    sederhana. Token tidak pernah ada di respons.
+    """
+    language = lang if lang in ("en", "id") else i18n.language()
+    result = update_checker.check_for_update(
+        VERSION, lang=language, force=force)
+    latest_local = VERSION
     version_file = BASE_DIR.parent / "VERSION"
     try:
         if version_file.exists():
-            latest = version_file.read_text(encoding="utf-8").strip() or VERSION
+            latest_local = version_file.read_text(
+                encoding="utf-8").strip() or VERSION
     except OSError:
         pass
+    return {**result, "latest_local_version": latest_local}
 
-    def parts(value: str):
-        return tuple(int(item) if item.isdigit() else 0 for item in value.split("."))
 
-    return {
-        "ok": True,
-        "current_version": VERSION,
-        "latest_local_version": latest,
-        "update_available": parts(latest) > parts(VERSION),
-        "note": "Cek lokal saja. Agent tidak mengunduh kode dari internet.",
+@app.post("/update-check/skip")
+def update_check_skip(request: Request,
+                      authorization: Optional[str] = Header(default=None),
+                      version: str = ""):
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Lewati versi hanya untuk pemilik dari laptop ini.")
+    if not version:
+        raise HTTPException(status_code=400, detail="version wajib diisi.")
+    return update_checker.skip_version(version)
+
+
+class PlaybookCandidateRequest(BaseModel):
+    playbook: dict
+    evidence: str = Field(max_length=4000)
+    verified: bool = False
+    source: str = Field(default="", max_length=200)
+
+
+@app.get("/playbooks")
+def playbooks_list(auth: dict = Depends(require_capability("status"))):
+    """Katalog saja. Tidak mengunduh playbook apa pun."""
+    try:
+        catalog = playbooks.load_catalog()
+        books = playbooks.list_playbooks(catalog=catalog)
+    except playbooks.PlaybookError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return {"ok": True, "count": len(books),
+            "catalog_source": catalog.get("source"),
+            "playbooks": [playbooks.playbook_summary(book) for book in books]}
+
+
+@app.get("/playbooks/select")
+def playbooks_select(task: str,
+                     auth: dict = Depends(require_capability("status"))):
+    """Pilih playbook dari teks tugas, tanpa mengunduh isinya."""
+    try:
+        ranked = playbooks.select_playbooks(task)
+    except playbooks.PlaybookError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return {"ok": bool(ranked), "task": task,
+            "selected": (playbooks.playbook_summary(ranked[0])
+                         if ranked else None),
+            "candidates": [playbooks.playbook_summary(item)
+                           for item in ranked]}
+
+
+class PlaybookEnsureRequest(BaseModel):
+    task: str = Field(default="", max_length=2000)
+    playbook_id: str = Field(default="", max_length=200)
+
+
+@app.post("/playbooks/ensure")
+def playbooks_ensure(req: PlaybookEnsureRequest, request: Request,
+                     auth: dict = Depends(
+                         require_capability_scope("task_write", "read"))):
+    """Unduh on-demand hanya playbook yang dibutuhkan tugas."""
+    query = req.playbook_id or req.task
+    if not query:
+        raise HTTPException(
+            status_code=400, detail="Isi task atau playbook_id.")
+    try:
+        result = playbooks.ensure_playbook(query)
+    except playbooks.PlaybookOffline as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except playbooks.PlaybookError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit("playbook.ensure", auth.get("name") or "unknown",
+          str(result["entry"].get("id") or ""), _client_ip(request),
+          "source=%s version=%s" % (result["source"], result["version"]))
+    return {"ok": True, "source": result["source"],
+            "version": result["version"], "sha256": result["sha256"],
+            "entry": playbooks.playbook_summary(result["entry"]),
+            "playbook": result["playbook"]}
+
+
+@app.get("/playbooks/candidates")
+def playbooks_candidates(request: Request,
+                         authorization: Optional[str] = Header(default=None)):
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Kandidat playbook hanya untuk pemilik dari laptop ini.")
+    return {"ok": True,
+            "candidates": PLAYBOOK_STORE.list_candidates(status="pending")}
+
+
+@app.post("/playbooks/candidates")
+def playbooks_propose(req: PlaybookCandidateRequest, request: Request,
+                      auth: dict = Depends(
+                          require_capability_scope("task_write", "read"))):
+    try:
+        candidate = PLAYBOOK_STORE.propose(
+            req.playbook, req.evidence, verified=req.verified,
+            source=req.source or auth.get("name") or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit("playbook.candidate", auth.get("name") or "unknown",
+          str((req.playbook or {}).get("id") or ""), _client_ip(request))
+    return {"ok": True, "candidate": candidate,
+            "note": "Kandidat menunggu persetujuan pemilik."}
+
+
+@app.post("/playbooks/candidates/{candidate_id}/approve")
+def playbooks_approve(candidate_id: str, request: Request,
+                      authorization: Optional[str] = Header(default=None)):
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Persetujuan playbook hanya untuk pemilik dari laptop ini.")
+    try:
+        candidate = PLAYBOOK_STORE.approve(candidate_id, owner_approved=True)
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit("playbook.approve", "Owner", candidate_id, _client_ip(request))
+    return {"ok": True, "candidate": candidate}
+
+
+@app.post("/playbooks/candidates/{candidate_id}/reject")
+def playbooks_reject(candidate_id: str, request: Request,
+                     authorization: Optional[str] = Header(default=None)):
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Penolakan playbook hanya untuk pemilik dari laptop ini.")
+    try:
+        candidate = PLAYBOOK_STORE.reject(candidate_id, owner_approved=True)
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit("playbook.reject", "Owner", candidate_id, _client_ip(request))
+    return {"ok": True, "candidate": candidate}
+
+
+class PlaybookImportRequest(BaseModel):
+    filename: str = Field(max_length=200)
+    content: str = Field(max_length=200000)
+    overwrite: bool = False
+
+
+@app.get("/playbooks/custom")
+def playbooks_custom(auth: dict = Depends(require_capability("status"))):
+    """Custom playbook lokal pengguna, valid dan tidak valid."""
+    entries = playbooks.list_custom_playbooks()
+    return {"ok": True, "count": len(entries),
+            "directory": str(playbooks.custom_playbook_dir()),
+            "playbooks": [playbooks.playbook_summary(entry)
+                          for entry in entries]}
+
+
+@app.post("/playbooks/custom/validate")
+def playbooks_custom_validate(req: PlaybookImportRequest,
+                              request: Request,
+                              authorization: str = Header(default="")):
+    """Validasi isi custom playbook. Pemilik dari laptop ini saja."""
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Validasi playbook hanya untuk pemilik dari laptop ini.")
+    suffix = Path(req.filename).suffix.lower()
+    try:
+        data = playbooks.parse_playbook_text(
+            req.content, suffix.lstrip("."))
+    except playbooks.PlaybookError as exc:
+        return {"ok": False, "problems": [str(exc)]}
+    problems = playbooks.validate_playbook_schema(data)
+    return {"ok": not problems, "problems": problems}
+
+
+@app.post("/playbooks/custom/import")
+def playbooks_custom_import(req: PlaybookImportRequest,
+                            request: Request,
+                            authorization: str = Header(default="")):
+    """Impor custom playbook. Pemilik dari laptop ini saja."""
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Impor playbook hanya untuk pemilik dari laptop ini.")
+    suffix = Path(req.filename).suffix.lower()
+    if suffix not in playbooks.CUSTOM_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Format playbook harus .json, .yaml, atau .yml.")
+    directory = playbooks.custom_playbook_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    staging = directory / (".import-staging" + suffix)
+    try:
+        staging.write_text(req.content, encoding="utf-8")
+        result = playbooks.import_playbook(
+            staging, overwrite=req.overwrite)
+    except playbooks.PlaybookError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        try:
+            staging.unlink(missing_ok=True)
+        except OSError:
+            pass
+    audit("playbook.custom_import", "Owner",
+          str(result["playbook"].get("id") or ""), _client_ip(request))
+    return {"ok": True, "path": result["path"],
+            "version": result["version"], "sha256": result["sha256"],
+            "playbook": result["playbook"]}
+
+
+@app.get("/playbooks/{playbook_id}")
+def playbooks_get(playbook_id: str,
+                  auth: dict = Depends(require_capability("status"))):
+    """Ambil satu playbook, dari cache atau unduh on-demand."""
+    try:
+        result = playbooks.ensure_playbook(playbook_id)
+    except playbooks.PlaybookOffline as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except playbooks.PlaybookError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"ok": True, "source": result["source"],
+            "version": result["version"],
+            "entry": playbooks.playbook_summary(result["entry"]),
+            "playbook": result["playbook"]}
+
+
+class NavigationRecordRequest(BaseModel):
+    app: str = Field(max_length=200)
+    goal: str = Field(max_length=500)
+    path: list = Field(default_factory=list, max_length=50)
+    duration_ms: Optional[float] = None
+    detection: str = Field(default="", max_length=100)
+    success: bool = True
+
+
+@app.get("/navigation/plan")
+def navigation_plan(app: str, goal: str,
+                    auth: dict = Depends(require_capability("status"))):
+    return NAVIGATION_MAP.plan(app, goal)
+
+
+@app.post("/navigation/record")
+def navigation_record(req: NavigationRecordRequest, request: Request,
+                      auth: dict = Depends(
+                          require_capability_scope("task_write", "read"))):
+    try:
+        if req.success:
+            route = NAVIGATION_MAP.record_success(
+                req.app, req.goal, req.path,
+                duration_ms=req.duration_ms, detection=req.detection)
+            result = {"ok": True, "route": route}
+        else:
+            result = NAVIGATION_MAP.record_failure(
+                req.app, req.goal, req.path or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit("navigation.record", auth.get("name") or "unknown",
+          req.goal[:100], _client_ip(request),
+          "app=%s success=%s" % (req.app, req.success))
+    return result
+
+
+class VisualVerifyRequest(RegionFields):
+    target_text: str = Field(default="", max_length=500)
+    before_hash: str = Field(default="", max_length=128)
+    require_change: bool = True
+
+
+@app.post("/verify/visual")
+def verify_visual(req: VisualVerifyRequest,
+                  session: dict = Depends(require_session_scope("gui"))):
+    """Screenshot sekarang, hash perubahan, dan OCR teks target."""
+    try:
+        image, meta = capture_image_region(req.resolved_region())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    after = buffer.getvalue()
+    after_hash = visual_verify.image_hash(after)
+    ocr_text = None
+    ocr_error = ""
+    if req.target_text:
+        try:
+            parsed, _info = ocr_windows.recognize_screen_image(
+                image, offset_x=meta["x"], offset_y=meta["y"],
+                query=req.target_text)
+            ocr_text = parsed.get("text") or ""
+        except Exception as exc:
+            ocr_error = str(exc)[:500]
+    problems = []
+    evidence = []
+    changed = None
+    if req.before_hash:
+        changed = req.before_hash != after_hash
+        if changed:
+            evidence.append("Hash screenshot berubah dari sebelum aksi.")
+        elif req.require_change:
+            problems.append("Hash screenshot tidak berubah setelah aksi.")
+    found = None
+    if req.target_text:
+        if ocr_text is None:
+            found = False
+            problems.append("OCR gagal: %s" % ocr_error)
+        else:
+            found = visual_verify.text_found(req.target_text, ocr_text)
+            if found:
+                evidence.append(
+                    "OCR menemukan teks target: %s" % req.target_text)
+            else:
+                problems.append(
+                    "OCR tidak menemukan teks target: %s" % req.target_text)
+    if not req.before_hash and not req.target_text:
+        problems.append(
+            "Isi before_hash atau target_text supaya verifikasi punya bukti.")
+    passed = not problems
+    result = {
+        "ok": passed, "passed": passed, "changed": changed,
+        "before_hash": req.before_hash or None, "after_hash": after_hash,
+        "target_text": req.target_text, "text_found": found,
+        "region": meta, "evidence": evidence, "problems": problems,
+        "message": ("Verifikasi visual lulus." if passed else
+                    "Verifikasi visual gagal. " + " ".join(problems)),
     }
+    audit("verify.visual", session["agent"], session["task"],
+          session["source"], "passed=%s" % passed,
+          result="ok" if passed else "failed")
+    return result
+
+
+ROLE_LABELS = {"owner": "Full Access", "operator": "Control",
+               "viewer": "View Only", "auditor": "Log Only"}
+
+
+def _dashboard_data() -> dict:
+    with _session_lock:
+        _expire_session_locked()
+        session = _session_view(_session_active)
+    team = []
+    for client in _read_json_file(CLIENTS_FILE).get("clients") or []:
+        if not isinstance(client, dict):
+            continue
+        try:
+            role = rbac.normalize_role(client.get("role"))
+        except ValueError:
+            role = "viewer"
+        team.append({"name": client.get("name") or "client",
+                     "role": role, "role_label": ROLE_LABELS[role],
+                     "disabled": bool(client.get("disabled"))})
+    approvals = []
+    for item in TASK_STORE.pending_approvals():
+        entry = dict(item)
+        try:
+            role = rbac.normalize_role(entry.get("role"))
+        except ValueError:
+            role = "operator"
+        entry["role_label"] = ROLE_LABELS[role]
+        approvals.append(entry)
+    live = TASK_STORE.live_status()
+    counts = live.get("counts") or {}
+    active = sum(int(counts.get(name) or 0)
+                 for name in ("running", "waiting_approval", "queued"))
+    return {
+        "status": "RUNNING", "version": VERSION, "session": session,
+        "team": team, "approvals": approvals,
+        "tasks": {"active": active},
+    }
+
+
+def _dashboard_response(lang: str, notice: str = "",
+                        status_code: int = 200) -> HTMLResponse:
+    return HTMLResponse(
+        dashboard.render_dashboard(_dashboard_data(), lang, notice),
+        status_code=status_code,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; "
+                "form-action 'self'; frame-ancestors 'none'; "
+                "base-uri 'none'"),
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        })
+
+
+@app.get("/dashboard")
+def dashboard_page(request: Request, lang: str = ""):
+    """Dashboard pemilik. Loopback saja, tidak untuk publik."""
+    if not dashboard.is_loopback(_client_ip(request)):
+        raise HTTPException(
+            status_code=403,
+            detail="Dashboard hanya bisa dibuka dari laptop ini.")
+    language = lang if lang in ("en", "id") else i18n.language()
+    return _dashboard_response(language)
+
+
+@app.post("/dashboard/approvals/{approval_id}/decide")
+def dashboard_decide(approval_id: str, request: Request,
+                     token: str = Form(default=""),
+                     decision: str = Form(default=""),
+                     pin: str = Form(default=""),
+                     lang: str = Form(default="")):
+    language = lang if lang in ("en", "id") else i18n.language()
+    text = dashboard.STRINGS[language]
+    origin = request.headers.get("origin") or ""
+    origin_ok = (not origin or "://127.0.0.1" in origin
+                 or "://localhost" in origin or "://[::1]" in origin)
+    if not dashboard.is_loopback(_client_ip(request)) or not origin_ok \
+            or not token or not secrets.compare_digest(token, AGENT_TOKEN) \
+            or decision not in ("allow_once", "always_allow", "deny"):
+        return _dashboard_response(
+            language, text["decision_failed"], status_code=403)
+    try:
+        rotated = TASK_STORE.rotate_approval_token(approval_id)
+        result = TASK_STORE.decide_approval(
+            approval_id, rotated["approval_token"],
+            decision != "deny", "Owner", pin, decision=decision)
+    except Exception:
+        return _dashboard_response(
+            language, text["decision_failed"], status_code=400)
+    audit("task.approval.decide", "Owner", approval_id,
+          _client_ip(request),
+          "decision=%s via=dashboard" % result.get("decision"),
+          result=result["status"])
+    return _dashboard_response(language, text["decision_done"])
 
 
 @app.get("/screenshot")
@@ -3145,6 +3579,20 @@ def main() -> None:
     except OSError as exc:
         log.error("Agent gagal bind %s:%s: %s", HOST, PORT, exc)
         raise SystemExit("Agent gagal start: alamat %s:%s tidak bisa dipakai. Lihat startup.log." % (HOST, PORT))
+    sockets = [sock]
+    # Dashboard dan endpoint pemilik lokal lewat loopback, walaupun
+    # bind utama di IP Tailscale. Loopback tidak terekspos publik.
+    if HOST not in ("127.0.0.1", "localhost", "::1"):
+        loopback = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if not IS_WINDOWS:
+            loopback.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            loopback.bind(("127.0.0.1", PORT))
+            loopback.listen(128)
+            sockets.append(loopback)
+        except OSError as exc:
+            log.warning("Loopback dashboard tidak bisa bind: %s", exc)
+            loopback.close()
     write_state()
     def _task_watchdog_loop():
         while True:
@@ -3166,7 +3614,7 @@ def main() -> None:
     config = uvicorn.Config(app, host=HOST, port=PORT, log_level="info")
     _server = uvicorn.Server(config)
     try:
-        _server.run(sockets=[sock])
+        _server.run(sockets=sockets)
     finally:
         try:
             if PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):

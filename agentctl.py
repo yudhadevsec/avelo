@@ -22,7 +22,7 @@ CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clie
 PERMISSIONS_FILE = Path(os.environ.get("AGENT_REMOTE_PERMISSIONS_FILE", BASE_DIR / "permissions.json"))
 TASKS_FILE = Path(os.environ.get("AGENT_REMOTE_TASKS_FILE", BASE_DIR / "tasks.json"))
 WATCHDOG_FILE = Path(os.environ.get("AGENT_REMOTE_WATCHDOG_FILE", BASE_DIR / "watchdog.py"))
-VERSION = "1.9.2"
+VERSION = "1.9.3"
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROLES = ("owner", "operator", "viewer", "auditor")
 MODES = ("strict", "balanced", "free")
@@ -1204,6 +1204,87 @@ def cmd_rotate(args):
     print("Token baru dibuat. Token tidak ditampilkan.")
     print("Pairing lama dicabut. Start agent lagi."); return 0
 
+
+def cmd_update(args):
+    """Cek update GitHub Releases dari CLI lokal pemilik."""
+    import menu as menu_module
+    return menu_module.do_updates(force=bool(getattr(args, "force", False)))
+
+
+def cmd_playbooks(args):
+    import playbooks as playbook_module
+    if getattr(args, "validate", ""):
+        result = playbook_module.validate_playbook_file(args.validate)
+        if result["ok"]:
+            book = result["playbook"]
+            print(L("Playbook is valid:", "Playbook valid:"),
+                  book.get("name"), "v%s" % book.get("version"))
+            return 0
+        print(L("Playbook is not valid:", "Playbook tidak valid:"))
+        for problem in result["problems"]:
+            print("-", problem)
+        return 1
+    if getattr(args, "import_path", ""):
+        try:
+            result = playbook_module.import_playbook(
+                args.import_path,
+                overwrite=bool(getattr(args, "overwrite", False)))
+        except Exception as exc:
+            print(exc)
+            return 1
+        print(L("Custom playbook imported:", "Custom playbook diimpor:"),
+              result["path"])
+        return 0
+    if getattr(args, "custom", False):
+        entries = playbook_module.list_custom_playbooks()
+        if not entries:
+            print(L("No custom playbooks yet.",
+                    "Belum ada custom playbook."))
+            print(playbook_module.custom_playbook_dir())
+            return 0
+        for entry in entries:
+            state = "valid" if entry.get("valid") else \
+                L("invalid", "tidak valid")
+            print("-", entry.get("name"),
+                  "v%s" % entry.get("version"), "(%s)" % state)
+            for problem in entry.get("problems") or []:
+                print("  ", problem)
+        return 0
+    query = getattr(args, "task", "") or getattr(args, "name", "")
+    if query:
+        try:
+            result = playbook_module.ensure_playbook(query)
+        except Exception as exc:
+            print(exc)
+            return 1
+        book = result["playbook"]
+        print(book.get("name"), "v%s" % result["version"],
+              "(%s)" % result["source"])
+        for step in book.get("steps") or []:
+            print("-", step.get("action"),
+                  "|", step.get("element"),
+                  "|", step.get("detection"))
+        print(L("Success evidence:", "Bukti berhasil:"),
+              "; ".join(book.get("success_evidence") or []))
+        return 0
+    try:
+        for book in playbook_module.list_playbooks():
+            state = "cache" if book.get("cached") else "on-demand"
+            print("-", book.get("name"),
+                  "v%s" % book.get("version"), "(%s)" % state)
+    except Exception as exc:
+        print(exc)
+        return 1
+    pending = playbook_module.PlaybookStore().list_candidates(status="pending")
+    print(L("Candidates waiting for approval:",
+            "Kandidat menunggu persetujuan:"), len(pending))
+    return 0
+
+def cmd_dashboard(args):
+    import menu as menu_module
+    return menu_module.do_dashboard()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="agentctl", description="Avelo CLI lokal")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1244,6 +1325,31 @@ def main(argv=None):
     approve.set_defaults(func=cmd_approve)
     guide = sub.add_parser("guide", help="cek kesiapan, Ready to set")
     guide.set_defaults(func=cmd_guide)
+    update = sub.add_parser("update", help="cek update GitHub Releases")
+    update.add_argument("--force", action="store_true",
+                        help="cek sekarang, abaikan cache harian")
+    update.set_defaults(func=cmd_update)
+    playbooks_cmd = sub.add_parser("playbooks", help="playbook aplikasi inti")
+    playbooks_cmd.add_argument("name", nargs="?", default="")
+    playbooks_cmd.add_argument(
+        "--task", default="",
+        help="pilih dan unduh playbook untuk tugas ini")
+    playbooks_cmd.add_argument(
+        "--custom", action="store_true",
+        help="daftar custom playbook lokal pengguna")
+    playbooks_cmd.add_argument(
+        "--validate", default="", metavar="FILE",
+        help="validasi file custom playbook YAML/JSON")
+    playbooks_cmd.add_argument(
+        "--import", dest="import_path", default="", metavar="FILE",
+        help="impor custom playbook ke folder lokal pengguna")
+    playbooks_cmd.add_argument(
+        "--overwrite", action="store_true",
+        help="ganti custom playbook yang sudah ada saat impor")
+    playbooks_cmd.set_defaults(func=cmd_playbooks)
+    dashboard_cmd = sub.add_parser(
+        "dashboard", help="buka dashboard pemilik lokal")
+    dashboard_cmd.set_defaults(func=cmd_dashboard)
     version = sub.add_parser("version", help="lihat versi"); version.set_defaults(func=lambda args: print(VERSION) or 0)
     args = parser.parse_args(argv)
     return args.func(args)

@@ -1,0 +1,89 @@
+{
+  "id": "edge",
+  "name": "Microsoft Edge",
+  "version": "1.0.0",
+  "app": "Microsoft Edge",
+  "folder": "07-Edge",
+  "aliases": [
+    "edge",
+    "microsoft edge"
+  ],
+  "keywords": [
+    "edge",
+    "microsoft edge",
+    "browser edge",
+    "bing"
+  ],
+  "window_titles": [
+    "Microsoft Edge"
+  ],
+  "launch": {
+    "command": "msedge.exe",
+    "direct_first": "Browser CDP on localhost when active"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "open",
+      "action": "Open Edge or reuse the running window",
+      "element": "Edge window",
+      "detection": "ui_tree",
+      "evidence": "Window title ends with Microsoft Edge"
+    },
+    {
+      "id": "navigate",
+      "action": "Type the address or search in the address bar",
+      "element": "Address bar",
+      "detection": "cdp",
+      "evidence": "Tab title or URL shows the target"
+    },
+    {
+      "id": "find",
+      "action": "Find page elements through CDP first, then UI tree, then OCR",
+      "element": "Target text or button",
+      "detection": "cdp",
+      "evidence": "Element text matches the target"
+    },
+    {
+      "id": "verify",
+      "action": "Verify page text after the action",
+      "element": "Result heading or text",
+      "detection": "ocr",
+      "evidence": "OCR or CDP reads the expected text"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Search and open a result",
+      "steps": [
+        "Navigate with the address bar",
+        "Find the result through CDP, UI tree, then OCR",
+        "Verify the page heading"
+      ],
+      "evidence": [
+        "Tab title",
+        "Page heading text"
+      ]
+    },
+    {
+      "name": "Handle first run dialogs",
+      "steps": [
+        "Stop at account or import prompts",
+        "Let the owner decide, then continue"
+      ],
+      "evidence": [
+        "Owner decision recorded"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Tab title or URL",
+    "Expected page text"
+  ],
+  "notes": "CDP is localhost only. First run dialogs belong to the owner."
+}

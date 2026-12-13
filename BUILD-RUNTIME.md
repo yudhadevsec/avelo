@@ -15,8 +15,13 @@ It is large and contains binaries.
 2. Extract the MSI files into one `runtime/` folder.
 3. Put the dependency wheels in `runtime/Lib/site-packages`.
 4. Place `runtime/` next to `Start.bat`.
-5. Zip the CLI folder as the release package, named
-   `Avelo-v<version>.zip`, for example `Avelo-v1.9.2.zip`.
+5. Build the package with `python scripts/build_release.py`.
+   It refuses token, config, state, log, and cache files, and it
+   includes only `Playbook/catalog.json` and `Playbook/README.md`
+   from the playbook folders. Playbook content is downloaded on
+   demand per task, so the core package stays light.
+6. The release package is named
+   `Avelo-v<version>.zip`, for example `Avelo-v1.9.3.zip`.
 
 ## Package Contents
 
@@ -38,7 +43,10 @@ Before release, make sure:
 - Pairing shows the code and countdown timer in a clear table
 - Stop and Exit really stop the agent, and the folder can be deleted
 - The zip contains no token, config, pairing data, state, PID,
-  permission file, language file, menu mode file, or log
+  permission file, language file, menu mode file, log, update
+  cache, playbook cache, candidate, or navigation map
+- The zip contains `Playbook/catalog.json` but no playbook
+  folder content
 
 Never put `runtime/`, `dist/`, a token, config, pairing data, state,
 a PID file, or a log into Git.

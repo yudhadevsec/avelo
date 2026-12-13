@@ -1,0 +1,92 @@
+{
+  "id": "control-panel",
+  "name": "Control Panel",
+  "version": "1.0.0",
+  "app": "Control Panel",
+  "folder": "04-Control-Panel",
+  "aliases": [
+    "control panel",
+    "control"
+  ],
+  "keywords": [
+    "control panel",
+    "control",
+    "uninstall",
+    "program and features",
+    "programs and features",
+    "device manager",
+    "power options",
+    "user accounts",
+    "firewall settings"
+  ],
+  "window_titles": [
+    "Control Panel"
+  ],
+  "launch": {
+    "command": "control.exe",
+    "direct_first": "Open the exact applet, for example control appwiz.cpl"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "open",
+      "action": "Open Control Panel or the exact applet",
+      "element": "Control Panel window",
+      "detection": "direct",
+      "evidence": "Window title matches the applet"
+    },
+    {
+      "id": "category",
+      "action": "Open the requested category",
+      "element": "Category link",
+      "detection": "ui_tree",
+      "evidence": "Category page title appears"
+    },
+    {
+      "id": "change",
+      "action": "Change only the requested option",
+      "element": "Option control",
+      "detection": "ui_tree",
+      "evidence": "Control state shows the new value"
+    },
+    {
+      "id": "verify",
+      "action": "Apply and read the result back",
+      "element": "OK or Apply button",
+      "detection": "ocr",
+      "evidence": "Dialog closes or value text confirms the change"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Open an exact applet",
+      "steps": [
+        "Open the applet directly, for example control appwiz.cpl",
+        "Verify the window title"
+      ],
+      "evidence": [
+        "Applet window title"
+      ]
+    },
+    {
+      "name": "Review installed programs",
+      "steps": [
+        "Open Programs and Features",
+        "Read the program list, uninstall only with approval"
+      ],
+      "evidence": [
+        "Program name and version"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Applet window title",
+    "Applied value on screen"
+  ],
+  "notes": "Prefer Settings pages when Windows offers both. Do not uninstall from here without approval."
+}
