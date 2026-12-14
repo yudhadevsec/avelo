@@ -36,7 +36,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+import avelo_core
 import browser_cdp
+import audit_report
 import dashboard
 import detection
 import i18n
@@ -45,12 +47,13 @@ import navigation
 import ocr_windows
 import playbooks
 import rbac
+import safety
 import task_engine
 import ui_automation
 import update_checker
 import verify as visual_verify
 
-VERSION = "1.9.4"
+VERSION = "1.9.5"
 BASE_DIR = Path(__file__).resolve().parent
 IS_WINDOWS = platform.system() == "Windows"
 STARTED_AT = time.time()
@@ -98,6 +101,11 @@ TASKS_FILE = Path(os.environ.get("AGENT_REMOTE_TASKS_FILE", BASE_DIR / "tasks.js
 DEVICE_RULES_FILE = Path(os.environ.get("AGENT_REMOTE_DEVICE_RULES_FILE", BASE_DIR / "device-rules.json"))
 PERMISSIONS_FILE = Path(os.environ.get("AGENT_REMOTE_PERMISSIONS_FILE", BASE_DIR / "permissions.json"))
 PERMISSION_STORE = rbac.PermissionStore(PERMISSIONS_FILE)
+EMERGENCY_FILE = Path(os.environ.get(
+    "AGENT_REMOTE_EMERGENCY_FILE", BASE_DIR / "emergency-stop.json"))
+EMERGENCY_STOP = safety.EmergencyStop(EMERGENCY_FILE)
+JOB_STORE = safety.JobStore()
+_LAST_MARKS = []
 
 DEFAULT_CONFIG = {
     "owner_label": "",
@@ -105,6 +113,10 @@ DEFAULT_CONFIG = {
     "port": 8765,
     "allowed_ips": [],
     "allowed_roots": [],
+    "allowed_apps": [],
+    "allowed_commands": [],
+    "allowed_domains": [],
+    "allowed_tools": [],
     "idle_timeout_seconds": 600,
     "cors_origins": ["http://127.0.0.1:8765", "http://localhost:8765"],
 }
@@ -312,6 +324,19 @@ def audit(action: str, agent: str, task: str, source: str, detail: str = "", res
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError as exc:
         log.warning("Audit log tidak bisa ditulis: %s", exc)
+    avelo_core.append_log(
+        BASE_DIR / "avelo.log",
+        "WARN" if result not in ("ok", "passed") else "INFO",
+        action, agent, result, detail)
+    # Popup status dinamis: keterangan mengikuti aksi terakhir
+    # agent yang sedang bekerja, real-time. Aksi sesudah release
+    # tidak memunculkan popup lagi (dijaga di update_activity).
+    _activity = avelo_core.activity_for_action(action)
+    if _activity:
+        try:
+            avelo_core.TRACKER.update_activity(agent, _activity)
+        except Exception:
+            pass
 
 
 class AuthRateLimiter:
@@ -402,6 +427,9 @@ def _client_record(supplied: str):
         if isinstance(client, dict) and secrets.compare_digest(str(client.get("token_hash") or ""), digest):
             if client.get("disabled") or client.get("emergency_stopped"):
                 return None
+            expires = client.get("token_expires_at")
+            if expires and time.time() > float(expires):
+                return None
             return client
     return None
 
@@ -429,7 +457,10 @@ def _auth_record(supplied: Optional[str]):
             scopes = [item for item in scopes
                       if item in rbac.ROLE_MAX_SCOPES[role]]
             return {"name": client.get("name") or "client", "kind": "client",
-                    "id": client.get("id") or "", "role": role, "scopes": scopes}
+                    "id": client.get("id") or "", "role": role, "scopes": scopes,
+                    "provider": client.get("provider") or "",
+                    "model": client.get("model") or "",
+                    "session_type": client.get("session_type") or "permanent"}
     return None
 
 
@@ -557,8 +588,23 @@ def enforce_permission(action, auth: dict, agent_name: str, task_label: str,
 
 
 def _enforce_session(action, session: dict) -> None:
+    if EMERGENCY_STOP.active:
+        raise HTTPException(status_code=423, detail={
+            "ok": False, "error": "emergency_stop",
+            "message": "Emergency stop aktif. Pemilik membersihkannya "
+                       "dari menu Avelo di laptop ini.",
+            "hotkey": safety.HOTKEY_LABEL})
     enforce_permission(action, session.get("auth") or {}, session["agent"],
                        session["task"], session["source"])
+
+
+def _enforce_allowlist(kind, value):
+    verdict = safety.check_allowlist(CONFIG, kind, value)
+    if not verdict["allowed"]:
+        raise HTTPException(status_code=403, detail={
+            "ok": False, "error": "allowlist_blocked",
+            "kind": kind, "message": verdict["reason"]})
+    return verdict
 
 
 # Session lock: satu agent dalam satu waktu.
@@ -593,6 +639,9 @@ def _session_view(session):
     return {
         "active": True,
         "agent": session["agent"],
+        "provider": session.get("provider") or "",
+        "model": session.get("model") or "",
+        "status": session.get("status") or "working",
         "task": session["task"],
         "started_at": session["started_at"],
         "last_active_at": session["last_active_at"],
@@ -618,6 +667,17 @@ def _expire_session_locked():
         _log_session("idle timeout", old["agent"], old["task"], how="idle")
         return old
     return None
+
+
+def _track_current(activity):
+    """Keterangan popup dari endpoint baca tanpa audit."""
+    try:
+        with _session_lock:
+            holder = _session_active
+        if holder:
+            avelo_core.TRACKER.update_activity(holder["agent"], activity)
+    except Exception:
+        pass
 
 
 def _identity(x_agent_name, x_agent_task):
@@ -1095,6 +1155,8 @@ class LaunchRequest(BaseModel):
 class SessionClaimRequest(BaseModel):
     agent: Optional[str] = None
     task: Optional[str] = ""
+    provider: Optional[str] = ""
+    model: Optional[str] = ""
 
 
 class SessionReleaseRequest(BaseModel):
@@ -1104,6 +1166,9 @@ class SessionReleaseRequest(BaseModel):
 
 class SessionHeartbeatRequest(BaseModel):
     agent: Optional[str] = None
+    # Keterangan singkat dinamis untuk popup status agent.
+    task: Optional[str] = None
+    activity: Optional[str] = None
 
 
 class ProcessKillRequest(BaseModel):
@@ -1419,6 +1484,8 @@ _server = None
 class PairRedeemRequest(BaseModel):
     code: str = Field(max_length=32)
     client_name: str = Field(default="client", max_length=80)
+    provider: str = Field(default="", max_length=60)
+    model: str = Field(default="", max_length=60)
 
 
 PAIR_LIMITER = AuthRateLimiter(limit=5, window_seconds=300)
@@ -1430,6 +1497,7 @@ class PairCreateRequest(BaseModel):
     minutes: int = Field(default=5, ge=1, le=15)
     scopes: Optional[list[str]] = None
     role: str = Field(default="operator", max_length=20)
+    session_type: str = Field(default="one_session", max_length=20)
 
 
 @app.post("/pair/create")
@@ -1460,11 +1528,15 @@ def pair_create(req: PairCreateRequest, request: Request,
             "max_attempts": 5,
             "scopes": scopes,
             "role": role,
+            "session_type": req.session_type if req.session_type in
+            ("one_session", "permanent") else "one_session",
         })
     audit("pair.create", "Owner", "pairing", client_ip,
           "role=%s scopes=%s" % (role, ",".join(scopes)))
     return {"ok": True, "code": code, "expires_in_minutes": req.minutes,
-            "role": role, "scopes": scopes}
+            "role": role, "scopes": scopes,
+            "session_type": req.session_type if req.session_type in
+            ("one_session", "permanent") else "one_session"}
 
 
 @app.post("/pair/cancel")
@@ -1533,6 +1605,16 @@ def pair_redeem(req: PairRedeemRequest, request: Request):
             "disabled": False,
             "created_at": _now_iso(),
             "source_ip": client_ip,
+            "provider": (req.provider or "").strip()[:60],
+            "model": (req.model or "").strip()[:60],
+            "status": "connected",
+            "session_type": pairing.get("session_type")
+            if pairing.get("session_type") in ("one_session", "permanent")
+            else "one_session",
+            # One Session: token hangus 12 jam atau saat sesi dilepas.
+            # Permanent: tanpa kedaluwarsa, berlaku sampai dicabut.
+            "token_expires_at": (int(time.time()) + 12 * 3600)
+            if pairing.get("session_type") != "permanent" else None,
         })
         _write_json_file(CLIENTS_FILE, {"clients": clients})
     PAIR_LIMITER.clear(client_ip)
@@ -1540,7 +1622,8 @@ def pair_redeem(req: PairRedeemRequest, request: Request):
           "role=%s" % clients[-1]["role"])
     return {"ok": True, "token": token, "hostname": platform.node(), "version": VERSION,
             "role": clients[-1]["role"], "scopes": clients[-1]["scopes"],
-            "client_id": clients[-1]["id"]}
+            "client_id": clients[-1]["id"],
+            "session_type": clients[-1]["session_type"]}
 
 
 @app.get("/health")
@@ -1685,7 +1768,8 @@ def playbooks_select(task: str,
     try:
         ranked = playbooks.select_playbooks(
             task,
-            include_custom=license_client.has_feature("custom_playbook"))
+            include_custom=license_client.has_feature("custom_playbook"),
+            include_team=license_client.has_feature("team_playbooks"))
     except playbooks.PlaybookError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     return {"ok": bool(ranked), "task": task,
@@ -1712,7 +1796,8 @@ def playbooks_ensure(req: PlaybookEnsureRequest, request: Request,
     try:
         result = playbooks.ensure_playbook(
             query,
-            include_custom=license_client.has_feature("custom_playbook"))
+            include_custom=license_client.has_feature("custom_playbook"),
+            include_team=license_client.has_feature("team_playbooks"))
     except playbooks.PlaybookOffline as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except playbooks.PlaybookError as exc:
@@ -1860,6 +1945,48 @@ def playbooks_custom_import(req: PlaybookImportRequest,
             "playbook": result["playbook"]}
 
 
+@app.get("/playbooks/team")
+def playbooks_team(auth: dict = Depends(require_capability("status"))):
+    """Playbook tim bersama. Fitur Team team_playbooks.
+
+    Daftar tidak tampil saat Free atau Pro.
+    """
+    _require_license_feature("team_playbooks")
+    entries = playbooks.list_team_playbooks()
+    return {"ok": True, "count": len(entries),
+            "directory": str(playbooks.team_playbook_dir()),
+            "playbooks": [playbooks.playbook_summary(entry)
+                          for entry in entries]}
+
+
+class PlaybookShareRequest(BaseModel):
+    playbook_id: str = Field(max_length=200)
+    overwrite: bool = False
+
+
+@app.post("/playbooks/team/share")
+def playbooks_team_share(req: PlaybookShareRequest, request: Request,
+                         authorization: str = Header(default="")):
+    """Bagikan custom playbook ke folder tim. Pemilik lokal saja."""
+    _require_license_feature("team_playbooks")
+    _require_license_feature("custom_playbook")
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Bagikan playbook tim hanya untuk pemilik "
+                   "dari laptop ini.")
+    try:
+        result = playbooks.share_playbook(
+            req.playbook_id, overwrite=req.overwrite)
+    except playbooks.PlaybookError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit("playbook.team_share", "Owner",
+          str(result["playbook"].get("id") or ""), _client_ip(request))
+    return {"ok": True, "path": result["path"],
+            "version": result["version"], "sha256": result["sha256"],
+            "playbook": result["playbook"]}
+
+
 @app.get("/playbooks/{playbook_id}")
 def playbooks_get(playbook_id: str,
                   auth: dict = Depends(require_capability("status"))):
@@ -1867,7 +1994,8 @@ def playbooks_get(playbook_id: str,
     try:
         result = playbooks.ensure_playbook(
             playbook_id,
-            include_custom=license_client.has_feature("custom_playbook"))
+            include_custom=license_client.has_feature("custom_playbook"),
+            include_team=license_client.has_feature("team_playbooks"))
     except playbooks.PlaybookOffline as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except playbooks.PlaybookError as exc:
@@ -2001,6 +2129,11 @@ def _dashboard_data() -> dict:
         except ValueError:
             role = "viewer"
         team.append({"name": client.get("name") or "client",
+                     "provider": client.get("provider") or "",
+                     "model": client.get("model") or "",
+                     "status": client.get("status") or "connected",
+                     "task": client.get("task") or "",
+                     "session_type": client.get("session_type") or "permanent",
                      "role": role, "role_label": ROLE_LABELS[role],
                      "disabled": bool(client.get("disabled"))})
     approvals = []
@@ -2012,14 +2145,30 @@ def _dashboard_data() -> dict:
             role = "operator"
         entry["role_label"] = ROLE_LABELS[role]
         approvals.append(entry)
+    license_info = license_client.status()
+    laptops = [{
+        "name": platform.node() or "laptop",
+        "this_laptop": True, "version": VERSION,
+        "tier": license_info.get("tier") or "free",
+        "role": "owner", "role_label": ROLE_LABELS["owner"],
+        "disabled": False,
+    }]
     live = TASK_STORE.live_status()
     counts = live.get("counts") or {}
     active = sum(int(counts.get(name) or 0)
                  for name in ("running", "waiting_approval", "queued"))
+    profile = avelo_core.active_profile()
     return {
         "status": "RUNNING", "version": VERSION, "session": session,
-        "team": team, "approvals": approvals,
+        "team": team, "laptops": laptops, "approvals": approvals,
         "tasks": {"active": active},
+        "plan": avelo_core.plan_label(license_info.get("tier")),
+        "tier": license_info.get("tier") or "free",
+        "agents": avelo_core.TRACKER.snapshot(),
+        "columns": profile.get("dashboard_columns"),
+        "theme": profile.get("dashboard_theme") or "dark",
+        "ram_mb": avelo_core.process_rss_mb(),
+        "ram_process": "agent",
     }
 
 
@@ -2102,6 +2251,7 @@ def screenshot(quality: int = 70, x: Optional[int] = None, y: Optional[int] = No
         log.warning("Screenshot gagal: %s", exc)
         raise HTTPException(status_code=501, detail=str(exc))
     record_read_metric("screenshot", (time.time() - started) * 1000, ok=True)
+    _track_current("screenshot")
     headers = {
         "X-Screenshot-X": str(meta["x"]),
         "X-Screenshot-Y": str(meta["y"]),
@@ -2112,6 +2262,49 @@ def screenshot(quality: int = 70, x: Optional[int] = None, y: Optional[int] = No
     }
     return Response(content=data, media_type="image/jpeg", headers=headers)
 
+
+def _expire_one_session_client(client_id):
+    """Token One Session hangus begitu sesi dilepas."""
+    data = _read_json_file(CLIENTS_FILE)
+    clients = data.get("clients") if isinstance(data.get("clients"), list) else []
+    changed = False
+    for client in clients:
+        if isinstance(client, dict) and client.get("id") == client_id \
+                and client.get("session_type") == "one_session":
+            client["disabled"] = True
+            client["status"] = "session_ended"
+            changed = True
+    if changed:
+        _write_json_file(CLIENTS_FILE, {"clients": clients})
+
+
+
+def _remember_client_activity(client_id, name, provider="", model="",
+                              task="", status="connected"):
+    """Tulis provider/model/tugas terakhir ke record client."""
+    try:
+        data = _read_json_file(CLIENTS_FILE)
+        clients = data.get("clients") or []
+        changed = False
+        for client in clients:
+            if not isinstance(client, dict):
+                continue
+            if (client_id and client.get("id") == client_id) or \
+                    (not client_id and client.get("name") == name):
+                for field, value in (("provider", provider),
+                                     ("model", model), ("task", task),
+                                     ("status", status)):
+                    if value and client.get(field) != value:
+                        client[field] = value
+                        changed = True
+                if status == "connected" and client.get("task") \
+                        and not task:
+                    client["task"] = ""
+                    changed = True
+        if changed:
+            _write_json_file(CLIENTS_FILE, {"clients": clients})
+    except Exception:
+        pass
 
 @app.post("/session/claim")
 def session_claim(
@@ -2137,18 +2330,36 @@ def session_claim(
             if holder["agent"] == name:
                 holder["last_active_at"] = _now_iso()
                 holder["last_active_ts"] = time.time()
+                if task:
+                    holder["task"] = task
+                avelo_core.TRACKER.update(
+                    name, holder.get("provider") or "",
+                    holder.get("model") or "", holder["task"],
+                    "working", activity="starting")
                 return {"ok": True, "session": _session_view(holder), "message": "Session already held by you."}
             _log_session("busy", name, task, source=source)
             return _busy_response(holder)
         now = _now_iso()
         _session_active = {
             "agent": name,
+            "provider": (req.provider or auth.get("provider") or ""),
+            "model": (req.model or auth.get("model") or ""),
+            "status": "working",
+            "client_id": auth.get("id") or "",
+            "session_type": auth.get("session_type") or "permanent",
             "task": task,
             "started_at": now,
             "last_active_at": now,
             "last_active_ts": time.time(),
         }
         _log_session("claim", name, task, source=source)
+        avelo_core.TRACKER.update(
+            name, _session_active["provider"], _session_active["model"],
+            task, "working", activity="starting")
+        _remember_client_activity(
+            _session_active["client_id"], name,
+            _session_active["provider"], _session_active["model"],
+            task, "working")
         audit("session.claim", name, task, source)
         return {
             "ok": True,
@@ -2190,6 +2401,11 @@ def session_release(
         )
         del _session_history[:-SESSION_HISTORY_MAX]
         _log_session("release", holder["agent"], holder["task"], how=how, source=source)
+        avelo_core.TRACKER.finish(holder["agent"], "done")
+        _remember_client_activity(holder.get("client_id") or "",
+                                  holder["agent"], status="connected")
+        if holder.get("session_type") == "one_session" and holder.get("client_id"):
+            _expire_one_session_client(holder["client_id"])
         audit("session.release", holder["agent"], holder["task"], source, req.reason or "")
         _session_active = None
         return {"ok": True, "session": _session_view(None), "message": "Session released."}
@@ -2213,7 +2429,16 @@ def session_heartbeat(
             return _busy_response(holder)
         holder["last_active_at"] = _now_iso()
         holder["last_active_ts"] = time.time()
+        if (req.task or "").strip():
+            holder["task"] = req.task.strip()[:160]
         _log_session("heartbeat", holder["agent"], holder["task"])
+        if (req.activity or "").strip():
+            avelo_core.TRACKER.update_activity(
+                holder["agent"], req.activity.strip())
+        elif (req.task or "").strip():
+            avelo_core.TRACKER.update(
+                holder["agent"], holder.get("provider") or "",
+                holder.get("model") or "", holder["task"], "working")
         return {"ok": True, "session": _session_view(holder)}
 
 
@@ -2379,6 +2604,7 @@ BATCH_ACTION_TYPES = {
     "mouse", "keyboard", "text", "keys", "wait_ms", "wait_ui",
     "click_element", "set_value", "invoke_element", "drag_path",
     "click_text", "find_text", "click_smart", "find_smart",
+    "wait_text", "click_mark",
 }
 
 
@@ -2491,6 +2717,30 @@ def _execute_one_action(action: dict) -> dict:
         if kind == "find_text":
             return result
         return _click_detection(result)
+    if kind == "wait_text":
+        req = FindTextRequest(
+            text=str(action.get("text") or action.get("name") or ""),
+            region=action_region(action), exact=bool(action.get("exact")))
+        waited = safety.wait_until(
+            lambda: _ocr_find(req),
+            lambda result: bool(result.get("ok")),
+            timeout_ms=int(action.get("timeout_ms", 10000)),
+            poll_ms=int(action.get("poll_ms", 500)))
+        if not waited["ok"]:
+            raise HTTPException(status_code=408,
+                                detail="wait_text timeout")
+        return waited
+    if kind == "click_mark":
+        item = safety.resolve_mark(_LAST_MARKS, action.get("mark") or 0)
+        if not item:
+            raise HTTPException(
+                status_code=404,
+                detail="Mark tidak ditemukan. Ambil Set-of-Mark dulu.")
+        center = item["center"]
+        mouse = do_mouse(MouseRequest(
+            x=center["x"], y=center["y"],
+            click=str(action.get("click") or "left")))
+        return {"ok": True, "mark": item, "mouse": mouse}
     if kind in {"find_smart", "click_smart"}:
         req = DetectRequest(
             text=str(action.get("text") or action.get("name") or ""),
@@ -2517,6 +2767,14 @@ def execute_batch(actions: list[dict], stop_on_error: bool = True) -> dict:
         while True:
             try:
                 result = _execute_one_action(action)
+                verdict = safety.verify_step(
+                    result, action.get("verify"))
+                if not verdict["passed"]:
+                    raise ValueError(
+                        "verifier gagal: " + "; ".join(
+                            verdict["problems"]))
+                if isinstance(result, dict):
+                    result = {**result, "verifier": verdict}
                 results.append({"index": index, "type": kind, "ok": True,
                                 "elapsed_ms": round((time.time() - started) * 1000, 1),
                                 "retries": retries_used,
@@ -2569,6 +2827,7 @@ def actions_batch(req: BatchRequest, session: dict = Depends(require_session_sco
 @app.get("/ui/tree")
 def ui_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = "",
             session: dict = Depends(require_session_scope("gui"))):
+    _track_current("read_screen")
     try:
         return ui_automation.get_tree(max_depth=max_depth, max_elements=max_elements,
                                       window_title=window_title)
@@ -2578,6 +2837,7 @@ def ui_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = "",
 
 @app.post("/ui/find")
 def ui_find(req: UiQueryRequest, session: dict = Depends(require_session_scope("gui"))):
+    _track_current("read_screen")
     try:
         return ui_automation.find_elements(req.model_dump(exclude_none=True),
                                            max_depth=req.max_depth, max_elements=req.max_elements)
@@ -2628,6 +2888,7 @@ def ui_invoke(req: UiQueryRequest, session: dict = Depends(require_session_scope
 
 @app.post("/ui/wait")
 def ui_wait(req: UiWaitRequest, session: dict = Depends(require_session_scope("gui"))):
+    _track_current("wait")
     condition = req.model_dump(exclude_none=True)
     timeout_ms = int(condition.pop("timeout_ms", 10000))
     poll_ms = int(condition.pop("poll_ms", 250))
@@ -2664,6 +2925,8 @@ def _ocr_find(req: FindTextRequest) -> dict:
         "language": parsed.get("language"),
         "candidates": candidates, "count": len(candidates),
         "text_preview": (parsed.get("text") or "")[:1000],
+        "untrusted_content": safety.scan_untrusted(
+            parsed.get("text") or "", source="ocr"),
     }
     if candidates:
         try:
@@ -2815,6 +3078,7 @@ def screen_wait_change(req: ScreenWaitRequest,
 @app.post("/shell")
 def shell(req: ShellRequest, session: dict = Depends(require_session_scope("shell"))):
     _enforce_session({"type": "shell", "command": req.command}, session)
+    _enforce_allowlist("command", safety.command_name(req.command))
     lowered = req.command.strip().lower()
     for blocked in BLOCKED_SHELL:
         if blocked in lowered:
@@ -2843,6 +3107,7 @@ def shell(req: ShellRequest, session: dict = Depends(require_session_scope("shel
 @app.post("/apps/launch")
 def launch(req: LaunchRequest, session: dict = Depends(require_session_scope("gui"))):
     _enforce_session({"type": "apps.launch", "name": req.name}, session)
+    _enforce_allowlist("app", safety.command_name(req.name))
     try:
         if IS_WINDOWS:
             subprocess.Popen(
@@ -3001,8 +3266,189 @@ async def upload_file(path: str = "", file: UploadFile = File(...), session: dic
                 handle.write(chunk)
     except HTTPException:
         raise
+    digest = hashlib.sha256(destination.read_bytes()).hexdigest()
     audit("files.upload", session["agent"], session["task"], session["source"], "%s (%d bytes)" % (destination, total))
-    return {"ok": True, "path": str(destination), "size": total}
+    return {"ok": True, "path": str(destination), "size": total,
+            "sha256": digest, "allowed_roots": [
+                str(path) for path in ALLOWED_ROOTS]}
+
+
+
+class EmergencyStopRequest(BaseModel):
+    reason: str = Field(default="", max_length=200)
+
+
+@app.get("/emergency-stop")
+def emergency_stop_status(auth: dict = Depends(
+        require_capability("status"))):
+    return {"ok": True, **EMERGENCY_STOP.status(),
+            "hotkey": safety.HOTKEY_LABEL}
+
+
+@app.post("/emergency-stop")
+def emergency_stop_trigger(req: EmergencyStopRequest, request: Request,
+                           authorization: Optional[str] = Header(
+                               default=None),
+                           auth: dict = Depends(require_auth)):
+    if not (_loopback_master(request, authorization)
+            or _is_owner_or_admin(auth)):
+        raise HTTPException(
+            status_code=403,
+            detail="Hanya pemilik atau admin yang boleh emergency stop.")
+    status = EMERGENCY_STOP.trigger(req.reason)
+    global _session_active
+    with _session_lock:
+        if _session_active:
+            _log_session("emergency stop", _session_active.get("agent"),
+                         _session_active.get("task"),
+                         how="emergency stop", source=_client_ip(request))
+            _session_active = None
+    audit("emergency_stop", auth.get("name") or "Owner", "",
+          _client_ip(request), req.reason[:200], result="blocked")
+    return {"ok": True, **status, "hotkey": safety.HOTKEY_LABEL}
+
+
+@app.post("/emergency-stop/clear")
+def emergency_stop_clear(request: Request,
+                         authorization: Optional[str] = Header(
+                             default=None)):
+    # Membersihkan hanya dari laptop ini, bukan jarak jauh.
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Emergency stop hanya dibersihkan pemilik "
+                   "dari laptop ini.")
+    status = EMERGENCY_STOP.clear()
+    audit("emergency_stop.clear", "Owner", "", _client_ip(request))
+    return {"ok": True, **status}
+
+
+
+def _allowlist_detail() -> str:
+    summary = safety.allowlist_summary(CONFIG,
+                                       effective_roots=ALLOWED_ROOTS)
+    configured = sum(1 for value in summary.values() if value)
+    folders = summary.get("folder") or 0
+    return "%d/5 configured, %d %s" % (
+        configured, folders, "folder" if folders == 1 else "folders")
+
+@app.get("/doctor")
+def doctor(auth: dict = Depends(require_capability("status"))):
+    """Satu cek kesiapan: lisensi, emergency, allowlist, OCR."""
+    info = license_client.status()
+    checks = [
+        {"name": "version", "ok": True, "detail": VERSION},
+        {"name": "license", "ok": True, "detail": info["tier"]},
+        {"name": "emergency_stop", "ok": not EMERGENCY_STOP.active,
+         "detail": safety.HOTKEY_LABEL},
+        {"name": "tailscale", "ok": bool(TAILSCALE_IP),
+         "detail": TAILSCALE_IP or "not detected"},
+        {"name": "admin", "ok": is_admin(), "detail": str(is_admin())},
+        {"name": "ocr", "ok": bool(
+            ocr_windows.ocr_status().get("available")),
+         "detail": str(ocr_windows.ocr_status().get("engine") or "")},
+        {"name": "allowlist", "ok": True,
+         "detail": _allowlist_detail()},
+        {"name": "file_roots", "ok": bool(ALLOWED_ROOTS),
+         "detail": "%d folder" % len(ALLOWED_ROOTS)},
+        {"name": "ram", "ok": avelo_core.process_rss_mb() < 250,
+         "detail": ("agent: %.1f MB" % avelo_core.process_rss_mb()
+                    if avelo_core.process_rss_mb() else "-")},
+    ]
+    return {"ok": all(c["ok"] for c in checks), "checks": checks,
+            "account": info["tier"], "features": info["features"],
+            "ram_mb": avelo_core.process_rss_mb(),
+            "ram_process": "agent"}
+
+
+class GuardScanRequest(BaseModel):
+    text: str = Field(max_length=20000)
+    source: str = Field(default="screen", max_length=40)
+
+
+@app.post("/guard/scan")
+def guard_scan(req: GuardScanRequest,
+               session: dict = Depends(require_session_scope("gui"))):
+    _require_license_feature("layered_detection")
+    return {"ok": True, **safety.scan_untrusted(req.text, req.source)}
+
+
+@app.post("/ui/marks")
+def ui_marks(req: UiQueryRequest,
+             session: dict = Depends(require_session_scope("gui"))):
+    """Set-of-Mark: elemen UI bernomor untuk dipilih agent."""
+    _require_license_feature("layered_detection")
+    global _LAST_MARKS
+    try:
+        tree = ui_automation.get_tree(
+            max_depth=req.max_depth, max_elements=req.max_elements,
+            window_title=req.window_title or "")
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc))
+    elements = tree.get("elements") or tree.get("matches") or []
+    _LAST_MARKS = safety.set_of_marks(elements)
+    audit("ui.marks", session["agent"], session["task"],
+          session["source"], "count=%d" % len(_LAST_MARKS))
+    return {"ok": True, "marks": _LAST_MARKS,
+            "count": len(_LAST_MARKS),
+            "untrusted_content": safety.scan_untrusted(
+                " ".join(m["label"] for m in _LAST_MARKS),
+                source="ui_tree")}
+
+
+class JobBatchRequest(BaseModel):
+    actions: list[dict] = Field(max_length=100)
+    stop_on_error: bool = True
+    label: str = Field(default="batch", max_length=120)
+
+
+@app.post("/jobs/batch")
+def jobs_batch(req: JobBatchRequest,
+               session: dict = Depends(require_session_scope("gui"))):
+    _require_license_feature("dashboard")
+    _enforce_session({"type": "batch"}, session)
+    actions = req.actions
+    stop = req.stop_on_error
+
+    def run(cancel):
+        # Cancel kooperatif dicek antar aksi oleh execute_batch
+        # lewat stop_on_error; job pendek selesai apa adanya.
+        if cancel.is_set():
+            return {"ok": False, "cancelled": True}
+        return execute_batch(actions, stop_on_error=stop)
+
+    job = JOB_STORE.submit(run, label=req.label)
+    audit("jobs.batch", session["agent"], session["task"],
+          session["source"], job["id"])
+    return {"ok": True, "job": job}
+
+
+@app.get("/jobs")
+def jobs_list(session: dict = Depends(require_session_scope("gui"))):
+    _require_license_feature("dashboard")
+    return {"ok": True, "jobs": JOB_STORE.list()}
+
+
+@app.get("/jobs/{job_id}")
+def jobs_get(job_id: str,
+             session: dict = Depends(require_session_scope("gui"))):
+    _require_license_feature("dashboard")
+    job = JOB_STORE.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job tidak ada.")
+    return {"ok": True, "job": job}
+
+
+@app.post("/jobs/{job_id}/cancel")
+def jobs_cancel(job_id: str,
+                session: dict = Depends(require_session_scope("gui"))):
+    _require_license_feature("dashboard")
+    job = JOB_STORE.cancel(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job tidak ada.")
+    audit("jobs.cancel", session["agent"], session["task"],
+          session["source"], job_id)
+    return {"ok": True, "job": job}
 
 
 @app.post("/agent/stop")
@@ -3377,6 +3823,82 @@ def approvals_decide_local(approval_id: str, req: ApprovalDecisionRequest,
             "settings": PERMISSION_STORE.settings()}
 
 
+class ContextCompactRequest(BaseModel):
+    data: dict = Field(default_factory=dict)
+    before: Optional[dict] = None
+    max_tokens: int = Field(default=800, ge=100, le=8000)
+
+
+@app.post("/context/compact")
+def context_compact(req: ContextCompactRequest,
+                    auth: dict = Depends(require_capability("status"))):
+    """Token + context optimization: ringkas dan delta untuk agent."""
+    return {"ok": True, **avelo_core.compact_response(
+        req.data, max_tokens=req.max_tokens, before=req.before)}
+
+
+@app.get("/agents")
+def agents_status(auth: dict = Depends(require_capability("status"))):
+    """Nama agent, provider, model, status, tugas yang sedang jalan."""
+    rows = []
+    by_name = {}
+    for client in _read_json_file(CLIENTS_FILE).get("clients") or []:
+        if isinstance(client, dict):
+            row = {
+                "name": client.get("name") or "client",
+                "provider": client.get("provider") or "",
+                "model": client.get("model") or "",
+                "status": "disabled" if client.get("disabled")
+                else client.get("status") or "connected",
+                "task": client.get("task") or "",
+                "role": client.get("role") or "",
+                "session_type": client.get("session_type") or "permanent",
+            }
+            rows.append(row)
+            by_name[row["name"].lower()] = row
+    active = avelo_core.TRACKER.snapshot()
+    for live in active:
+        row = by_name.get(str(live.get("name") or "").lower())
+        if row is None:
+            row = {"name": live.get("name") or "agent", "provider": "",
+                   "model": "", "status": "working", "task": "",
+                   "role": "", "session_type": ""}
+            rows.append(row)
+            by_name[row["name"].lower()] = row
+        for field in ("provider", "model"):
+            if live.get(field) and not row.get(field):
+                row[field] = live[field]
+        # Tugas dan aktivitas live selalu menang: status dinamis.
+        if live.get("task"):
+            row["task"] = live["task"]
+        row["activity"] = live.get("activity") or ""
+        if live.get("status") == "working":
+            row["status"] = "working"
+    return {"ok": True, "agents": rows, "active": active,
+            "ram_mb": avelo_core.process_rss_mb(),
+            "ram_process": "agent"}
+
+
+@app.get("/audit/report")
+def audit_report_endpoint(lang: str = "", format: str = "md",
+                          auth: dict = Depends(
+                              require_capability("audit"))):
+    """Laporan audit ringkas. Fitur Pro full_access_audit."""
+    _require_license_feature("full_access_audit")
+    language = lang if lang in ("en", "id") else i18n.language()
+    summary = audit_report.summarize(
+        audit_report.read_entries(AUDIT_FILE))
+    fmt = format if format in ("md", "csv", "pdf") else "md"
+    result = {"ok": True, "summary": summary, "format": fmt,
+              "markdown": audit_report.render_markdown(summary, language)}
+    if fmt == "csv":
+        result["csv"] = audit_report.render_csv(summary, language)
+    elif fmt == "pdf":
+        result["pdf_base64"] = base64.b64encode(
+            audit_report.render_pdf(summary, language)).decode()
+    return result
+
+
 @app.get("/audit")
 def audit_list(limit: int = 100,
                auth: dict = Depends(require_capability("audit"))):
@@ -3485,7 +4007,7 @@ def tokens_list(auth: dict = Depends(require_capability_scope("tokens", "admin")
     for client in clients:
         if isinstance(client, dict):
             item = {k: client.get(k) for k in
-                    ("id", "name", "scopes", "disabled", "emergency_stopped", "created_at", "source_ip")}
+                    ("id", "name", "scopes", "disabled", "emergency_stopped", "created_at", "source_ip", "provider", "model", "status", "session_type")}
             try:
                 item["role"] = rbac.normalize_role(client.get("role"))
             except ValueError:
@@ -3718,6 +4240,34 @@ def main() -> None:
                 log.warning("Task watchdog gagal: %s", exc)
     threading.Thread(target=_task_watchdog_loop, daemon=True).start()
     license_client.start_background_validation(version=VERSION)
+    safety.start_emergency_hotkey(EMERGENCY_STOP)
+    # Popup status agent kecil di atas tengah, bisa dimatikan dari profil.
+    try:
+        _profile = avelo_core.active_profile()
+
+        def _save_popup_position(x, y, _profile=_profile):
+            avelo_core.upsert_profile(
+                dict(_profile, popup_x=int(x), popup_y=int(y)))
+
+        _pos = (_profile.get("popup_x"), _profile.get("popup_y"))
+        avelo_core.TrackerPopup(
+            enabled=_profile.get("popup", True),
+            position=_pos if None not in _pos else None,
+            on_position=_save_popup_position).start()
+    except Exception:
+        pass
+    def _update_loop():
+        while True:
+            time.sleep(update_checker.CHECK_INTERVAL_SECONDS)
+            try:
+                if license_client.has_feature("priority_update"):
+                    result = update_checker.check_for_update(VERSION)
+                    if result.get("update_available"):
+                        audit("update.available", "Avelo", VERSION,
+                              "github", result.get("latest_version") or "")
+            except Exception as exc:
+                log.warning("Cek update berkala gagal: %s", exc)
+    threading.Thread(target=_update_loop, daemon=True).start()
     if BIND_MODE == "localhost-fallback":
         log.warning("Tailscale IP tidak terdeteksi. Agent hanya jalan di localhost.")
     if BIND_MODE == "any-bind-refused":

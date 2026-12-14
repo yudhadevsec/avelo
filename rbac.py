@@ -284,9 +284,16 @@ class PermissionStore:
 
         Hasil: allow, approval, atau blocked, plus alasan dan grant.
         Strict tidak memakai always allow sama sekali.
+        Full Access (owner) jalan tanpa approval di semua mode.
+        Peringatan risikonya tampil saat pairing Full Access
+        dipilih, dan di Help serta License.
         """
         mode = self.mode()
         level = str(level or "green").strip().lower()
+        if normalize_role(role) == "owner":
+            return {"decision": "allow", "mode": mode, "level": level,
+                    "reason": "Full Access: tanpa approval.",
+                    "grant": None}
         if level == "green":
             return {"decision": "allow", "mode": mode, "level": level,
                     "reason": "Aksi hijau bebas di semua mode.", "grant": None}

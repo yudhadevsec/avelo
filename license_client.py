@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import subprocess
 import threading
@@ -22,6 +23,8 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+
+import avelo_core
 
 DEFAULT_ENDPOINT = "https://licenseavelo.tamadev.biz.id"
 # Public key server lisensi (raw Ed25519, base64). Bukan secret.
@@ -565,6 +568,63 @@ def _owner_name(data, claims):
     return ""
 
 
+TEAM_NAME_KEYS = ("team_name", "team", "organization", "org_name")
+MEMBER_NAME_KEYS = ("member_name", "member", "seat_name")
+
+
+def _clean_text(value, limit=80):
+    if not isinstance(value, str):
+        return ""
+    clean = " ".join(value.split())
+    clean = "".join(ch for ch in clean
+                    if ch.isprintable() and ch not in "<>\x1b")
+    return clean[:limit].strip()
+
+
+def _clean_int(value):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if 0 <= number <= 100000 else None
+
+
+def _team_info(data, claims):
+    """Info Team satu key per anggota dari server atau token.
+
+    Client siap menerima team_name, member_name, seat_id,
+    seats_used, dan seats_total bila server mengirimnya.
+    Semua opsional: server lama tanpa field ini tetap jalan,
+    dan tidak ada nama atau seat palsu yang ditampilkan.
+    """
+    info = {}
+    for source in (data or {}, claims or {}):
+        if not info.get("team_name"):
+            for key in TEAM_NAME_KEYS:
+                value = _clean_text(source.get(key))
+                if value:
+                    info["team_name"] = value
+                    break
+        if not info.get("member_name"):
+            for key in MEMBER_NAME_KEYS:
+                value = _clean_text(source.get(key), 60)
+                if value:
+                    info["member_name"] = value
+                    break
+        if not info.get("seat_id"):
+            value = _clean_text(source.get("seat_id"), 40)
+            if value:
+                info["seat_id"] = value
+        for key in ("seats_used", "seats_total"):
+            if info.get(key) is None:
+                info[key] = _clean_int(
+                    source.get(key) if source.get(key) is not None
+                    else source.get(
+                        "seat_count" if key == "seats_total" else key))
+    return {key: value for key, value in info.items()
+            if value not in (None, "")}
+
+
 def _store_response(key, dev_hash, data, now=None):
     now = time.time() if now is None else now
     token = str(data.get("token") or "")
@@ -582,8 +642,13 @@ def _store_response(key, dev_hash, data, now=None):
         "offline_until": data.get("offline_until") or claims.get("exp"),
         "device_hash": dev_hash,
         "last_validated": now,
+        # Penanda waktu terbesar yang pernah dilihat dari server.
+        # Jam laptop dimundurkan jauh berarti validasi online lagi.
+        "last_seen_at": max(now, float(claims.get("iat") or 0)),
         "reason": "",
-        "owner_name": _owner_name(data, claims),
+        "owner_name": _owner_name(data, claims)
+        or _team_info(data, claims).get("member_name", ""),
+        "team": _team_info(data, claims) if tier == "team" else {},
     }
     save_store(store)
     return status(now=now, include_owner=True)
@@ -604,6 +669,41 @@ def activate(key, version="", opener=None, dev_hash=None, now=None):
         "avelo_version": version,
         "hostname_label": platform.node(),
     }, opener=opener)
+    return _store_response(key, dev_hash, data, now=now)
+
+
+def request_trial(email, version="", opener=None, dev_hash=None,
+                  now=None):
+    """Minta Trial Pro dari server lisensi, terikat laptop ini.
+
+    Server yang memutuskan: satu trial per device dan email.
+    Client tidak membuat timer lokal. Bila server belum
+    menyediakan trial, error trial_unavailable jujur.
+    Respons sukses bentuknya sama dengan activate: token,
+    tier, features, expires_at, offline_until. Key bila
+    dikirim server disimpan lokal, tidak pernah ditampilkan.
+    """
+    email = str(email or "").strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise LicenseError("invalid_email")
+    dev_hash = dev_hash or device_hash()
+    try:
+        _status, data = _request("POST", "/v1/trial", {
+            "email": email,
+            # Hash email membantu server menolak trial berulang
+            # tanpa client membuat timer atau grant lokal apa pun.
+            "email_hash": hashlib.sha256(email.encode()).hexdigest(),
+            "device_hash": dev_hash,
+            "avelo_version": version,
+            "hostname_label": platform.node(),
+        }, opener=opener)
+    except LicenseError as exc:
+        if exc.status in (404, 501) or exc.code in (
+                "http_404", "http_501", "not_found"):
+            raise LicenseError("trial_unavailable",
+                               status=exc.status)
+        raise
+    key = normalize_key(data.get("license_key") or data.get("key"))
     return _store_response(key, dev_hash, data, now=now)
 
 
@@ -665,6 +765,11 @@ def status(now=None, dev_hash=None, include_owner=False):
     store = load_store()
     result = {
         "tier": "free",
+        "plan": avelo_core.plan_label("free"),
+        "expires_label": avelo_core.format_license_date(
+            store.get("expires_at")),
+        "offline_label": avelo_core.format_license_date(
+            store.get("offline_until")),
         "features": list(TIER_FEATURES["free"]),
         "expires_at": store.get("expires_at"),
         "offline_until": store.get("offline_until"),
@@ -675,7 +780,16 @@ def status(now=None, dev_hash=None, include_owner=False):
         "last_validated": store.get("last_validated"),
         "endpoint": endpoint(),
         "owner_name": "",
+        "team": {},
     }
+    # Anti clock rollback: jam dimundurkan lebih dari 5 menit dari
+    # waktu server terakhir berarti turun ke Free sampai validasi
+    # online berhasil lagi. Mengubah tanggal tidak memperpanjang.
+    last_seen = float(store.get("last_seen_at")
+                      or store.get("last_validated") or 0)
+    if last_seen and now < last_seen - 300:
+        result["reason"] = "clock_rollback"
+        return result
     token = str(store.get("token") or "")
     if not token:
         result["reason"] = result["reason"] or "no_key"
@@ -694,11 +808,17 @@ def status(now=None, dev_hash=None, include_owner=False):
         result["reason"] = "offline_expired"
         return result
     result["tier"] = claims["tier"]
+    result["plan"] = avelo_core.plan_label(claims["tier"])
     result["features"] = list(TIER_FEATURES[claims["tier"]])
     result["reason"] = ""
+    if claims["tier"] == "team":
+        team = store.get("team")
+        result["team"] = team if isinstance(team, dict) and team \
+            else _team_info({}, claims)
     if include_owner and claims["tier"] in ("pro", "team"):
         result["owner_name"] = _owner_name(
-            {"owner_name": store.get("owner_name")}, claims)
+            {"owner_name": store.get("owner_name")}, claims) \
+            or result["team"].get("member_name", "")
     return result
 
 

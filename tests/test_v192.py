@@ -31,8 +31,8 @@ def sample_ocr():
 
 
 def test_version_192():
-    assert agent.VERSION == "1.9.4"
-    assert agentctl.VERSION == "1.9.4"
+    assert agent.VERSION == "1.9.5"
+    assert agentctl.VERSION == "1.9.5"
 
 
 def test_ocr_parse_offset_and_scale():
@@ -286,7 +286,8 @@ def test_planet_intro_and_skip():
     out = io.StringIO()
     shown = menu.show_intro(out=out, sleep=lambda seconds: None,
                             key_pressed=lambda: False)
-    assert shown is True and "▀" in out.getvalue()
+    assert shown is True and any(
+        ch in out.getvalue() for ch in "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█")
     out = io.StringIO()
     shown = menu.show_intro(out=out, sleep=lambda seconds: None,
                             key_pressed=lambda: True)
@@ -391,12 +392,14 @@ def test_terminal_animation_gif_small_right_aligned():
     assert terminal_animation.MAX_COLUMNS == 96
     assert all(1 <= len(frame) <= 6 for frame in frames)
     assert all(line.startswith(" " * 64) for frame in frames for line in frame)
-    assert "\033[38;2;" in frames[0][0] and "▀" in frames[0][0]
+    assert "38;2;" in frames[0][0] and any(
+        ch in frames[0][0] for ch in "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█")
     out = io.StringIO()
     shown = terminal_animation.show_animation(
         out=out, sleep=lambda seconds: None, key_pressed=lambda: False,
         frames=frames[:2])
-    assert shown is True and "▀" in out.getvalue()
+    assert shown is True and any(
+        ch in out.getvalue() for ch in "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█")
     out = io.StringIO()
     shown = terminal_animation.show_animation(
         out=out, sleep=lambda seconds: None, key_pressed=lambda: True,
@@ -553,7 +556,8 @@ def test_menu_no_blank_pause_or_cls():
 def test_terminal_panel_and_sharper_render():
     import terminal_animation
     panel = terminal_animation.panel_lines(columns=40, terminal_columns=200, terminal_rows=60)
-    assert panel and any("▀" in line or "▄" in line for line in panel)
+    assert panel and any(ch in "".join(panel)
+                         for ch in "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█")
     assert terminal_animation.MAX_COLUMNS == 96
 
 
@@ -688,13 +692,13 @@ def test_animation_old_size_transparent_and_fit():
     import terminal_animation
     # Ukuran seperti dulu, bukan segede gaban.
     assert terminal_animation.MAX_COLUMNS == 96
-    assert terminal_animation.PANEL_COLUMNS == 40
+    assert terminal_animation.PANEL_COLUMNS == 52
     assert terminal_animation.fit_columns(96, 160, 50) == 96
     assert terminal_animation.fit_columns(96, 80, 30) == 78
     assert terminal_animation.fit_columns(40, 80) == 40
     panel = terminal_animation.panel_lines(
         terminal_columns=200, terminal_rows=60)
-    assert 1 <= len(panel) <= 7
+    assert 1 <= len(panel) <= 9
     # Latar hitam transparan: tidak ada blok latar hitam.
     text = "".join(panel)
     assert "48;2;0;0;0" not in text
@@ -811,12 +815,14 @@ def test_easy_and_advanced_menu_items(monkeypatch):
     easy = [label for label, _ in menu.menu_items("easy")]
     assert easy == ["Start", "Status", "Stop", "Pairing", "Guide",
                     "Dashboard Pemilik \u2605 PRO", "Lisensi",
-                    "Bahasa / Language", "Advanced Mode", "Help", "Keluar"]
+                    "Bahasa / Language", "Advanced Mode", "Profil",
+                    "Agent Terhubung", "Syarat Penggunaan", "Help",
+                    "Keluar"]
     easy_pending = [label for label, _ in menu.menu_items("easy", pending=1)]
     assert "Permintaan Izin" in easy_pending
     advanced = [label for label, _ in menu.menu_items("advanced")]
     assert "Logs" in advanced and "Pengaturan Izin" in advanced
-    assert advanced[-3:] == ["Easy Mode", "Help", "Keluar"]
+    assert advanced[-6:] == ["Easy Mode", "Profil", "Agent Terhubung", "Syarat Penggunaan", "Help", "Keluar"]
     assert "Bahasa / Language" in advanced
     # Nomor inti 1-5 sama di kedua mode, Keluar selalu terakhir.
     assert advanced[:5] == easy[:5]

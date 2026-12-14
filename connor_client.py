@@ -1,4 +1,4 @@
-"""Client helper Avelo v1.9.4.
+"""Client helper Avelo v1.9.5.
 
 Token dibaca dari argumen atau environment AVELO_TOKEN.
 AGENT_REMOTE_TOKEN tetap diterima untuk kompatibilitas.
@@ -13,16 +13,24 @@ import urllib.parse
 import urllib.request
 from typing import Iterator, Optional
 
+import avelo_core
+
 
 class AgentClient:
     def __init__(self, base_url: str, token: Optional[str] = None,
-                 agent_name: str = "Connor", task: str = "Remote GUI"):
+                 agent_name: str = "Connor", task: str = "Remote GUI",
+                 provider: str = "", model: str = "",
+                 token_budget: int = 800):
         self.base_url = base_url.rstrip("/")
         self.token = token or os.environ.get("AVELO_TOKEN") or os.environ.get("AGENT_REMOTE_TOKEN", "")
         if not self.token:
             raise ValueError("Token kosong. Isi argumen token atau AVELO_TOKEN.")
         self.agent_name = agent_name
         self.task = task
+        self.provider = provider or os.environ.get("AVELO_PROVIDER", "")
+        self.model = model or os.environ.get("AVELO_MODEL", "")
+        self.token_budget = max(100, min(8000, int(token_budget)))
+        self._last_by_path = {}
 
     def _headers(self) -> dict:
         return {
@@ -55,14 +63,28 @@ class AgentClient:
         if task:
             self.task = task
         return self.request("POST", "/session/claim",
-                            {"agent": self.agent_name, "task": self.task})
+                            {"agent": self.agent_name, "task": self.task,
+                             "provider": self.provider,
+                             "model": self.model})
 
     def release(self, reason: str = "Selesai") -> dict:
         return self.request("POST", "/session/release",
                             {"agent": self.agent_name, "reason": reason})
 
-    def heartbeat(self) -> dict:
-        return self.request("POST", "/session/heartbeat", {"agent": self.agent_name})
+    def heartbeat(self, task: Optional[str] = None,
+                  activity: Optional[str] = None) -> dict:
+        """Heartbeat; task/activity memperbarui popup status agent."""
+        body = {"agent": self.agent_name}
+        if task:
+            self.task = task
+            body["task"] = task
+        if activity:
+            body["activity"] = activity
+        return self.request("POST", "/session/heartbeat", body)
+
+    def set_activity(self, activity: str) -> dict:
+        """Keterangan singkat dinamis di popup, mis. 'Membuka VMware'."""
+        return self.heartbeat(activity=activity)
 
     def screenshot(self, quality: int = 70) -> bytes:
         return self.request("GET", f"/screenshot?quality={quality}")
@@ -147,6 +169,46 @@ class AgentClient:
         condition["poll_ms"] = poll_ms
         return self.request("POST", "/ui/wait", condition)
 
+    def compact(self, data: dict, before: Optional[dict] = None,
+                max_tokens: Optional[int] = None) -> dict:
+        """Ringkas data untuk context: delta, potong, anggaran token."""
+        return avelo_core.compact_response(
+            data, max_tokens=max_tokens or self.token_budget,
+            before=before)
+
+    def request_compact(self, method: str, path: str,
+                        body: Optional[dict] = None,
+                        delta: bool = True) -> dict:
+        """Request lalu ringkas. Panggilan berikutnya hanya delta."""
+        result = self.request(method, path, body)
+        if not isinstance(result, dict):
+            return {"data": str(result)[:500]}
+        before = self._last_by_path.get(path) if delta else None
+        self._last_by_path[path] = result
+        return self.compact(result, before=before)
+
+    def agents(self) -> dict:
+        return self.request("GET", "/agents")
+
+    def doctor(self) -> dict:
+        return self.request("GET", "/doctor")
+
+    def marks(self, **query) -> dict:
+        return self.request("POST", "/ui/marks", query)
+
+    def guard_scan(self, text: str, source: str = "screen") -> dict:
+        return self.request("POST", "/guard/scan",
+                            {"text": text, "source": source})
+
+    def job_batch(self, actions: list[dict], label: str = "batch",
+                  stop_on_error: bool = True) -> dict:
+        return self.request("POST", "/jobs/batch", {
+            "actions": actions, "label": label,
+            "stop_on_error": stop_on_error})
+
+    def jobs(self) -> dict:
+        return self.request("GET", "/jobs")
+
     def create_task(self, goal: str, **kwargs) -> dict:
         kwargs["goal"] = goal
         return self.request("POST", "/tasks", kwargs)
@@ -206,7 +268,7 @@ class AgentClient:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Client Avelo v1.9.4")
+    parser = argparse.ArgumentParser(description="Client Avelo v1.9.5")
     parser.add_argument("base_url", help="Contoh http://100.x.x.x:8765")
     parser.add_argument("--agent", default="Connor")
     parser.add_argument("--task", default="Remote GUI")

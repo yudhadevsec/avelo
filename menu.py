@@ -16,12 +16,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import agentctl
+import avelo_core
 import i18n
 import license_client
 from i18n import t
 
 TITLE = "Avelo"
-PRO_ACTIONS = {"updates": "priority_update", "dashboard": "dashboard"}
+PRO_ACTIONS = {"updates": "priority_update", "dashboard": "dashboard",
+               "audit": "full_access_audit"}
 PRO_COLOR = "192;132;252"
 TEAM_COLOR = "255;145;0"
 YELLOW = "255;193;7"
@@ -51,15 +53,32 @@ def pro_label(label, feature=None, features=None):
     return "%s %s" % (label, pro_badge())
 
 
+def team_label(label, feature="team_playbooks", features=None):
+    """Label bintang TEAM oranye. Hilang bila fitur sudah aktif."""
+    if features is not None and feature in features:
+        return label
+    if features is None:
+        try:
+            if license_client.has_feature(feature):
+                return label
+        except Exception:
+            pass
+    return "%s %s" % (label, team_badge())
+
+
 def account_label(info=None):
-    """Account Free, Pro ungu cerah, atau Team oranye cerah."""
+    """Account Free Plan merah, Pro Plan ungu, Team Plan oranye. Bold."""
     info = info or license_client.status()
     tier = str(info.get("tier") or "free").lower()
-    if tier == "pro":
-        return agentctl.color_text("Pro", PRO_COLOR)
-    if tier == "team":
-        return agentctl.color_text("Team", TEAM_COLOR)
-    return "Free"
+    color = {"pro": PRO_COLOR, "team": TEAM_COLOR}.get(tier, RED)
+    return agentctl.color_text(avelo_core.plan_label(tier), color)
+
+
+def mode_label_colored(mode):
+    """Jenis Izin berwarna bold: Strict hijau, Balanced kuning, Free merah."""
+    key = str(mode or "balanced").lower()
+    color = {"strict": GREEN, "balanced": YELLOW, "free": RED}.get(key, YELLOW)
+    return agentctl.color_text(agentctl.mode_label(key), color)
 
 
 _GREETINGS = {
@@ -72,8 +91,8 @@ _GREETINGS = {
     "en": {
         "pagi": ("Good morning", "A bright morning"),
         "siang": ("Good afternoon", "Keep the energy up"),
-        "sore": ("Good evening", "A calm evening"),
-        "malam": ("Good night", "Take it easy tonight"),
+        "sore": ("Good afternoon", "A calm afternoon"),
+        "malam": ("Good evening", "Take it easy tonight"),
     },
 }
 
@@ -99,6 +118,18 @@ def greeting(info=None, now=None):
     return "%s, %s, %s" % (options[pick], name, t("greeting_ready"))
 
 
+def terminal_width(cap=110):
+    return min(cap, max(60, shutil.get_terminal_size(
+        (88, 24)).columns - 2))
+
+
+def print_warning(key, width=None):
+    """Peringatan risiko kuning bold, terbungkus selebar terminal."""
+    width = width or terminal_width()
+    for line in textwrap.wrap(t(key), width) or [t(key)]:
+        print(agentctl.color_text(line, YELLOW))
+
+
 def next_step(key, *args):
     text = t(key)
     if args:
@@ -112,6 +143,15 @@ def require_pro(feature):
         return True
     print(pro_badge(), t("pro_only"))
     next_step("pro_activate")
+    return False
+
+
+def require_team(feature="team_playbooks"):
+    """True bila Team aktif. Selain itu diarahkan ke Lisensi."""
+    if license_client.has_feature(feature):
+        return True
+    print(team_badge(), t("team_only"))
+    next_step("team_activate")
     return False
 
 
@@ -202,7 +242,11 @@ def menu_items(mode=None, pending=0, features=None):
             (t("playbooks"), "playbooks"),
             (pro_label(t("dashboard"), "dashboard", features), "dashboard"),
             (pro_label(t("updates"), "priority_update", features), "updates"),
+            (pro_label(t("audit_report"), "full_access_audit", features),
+             "audit"),
             (t("license"), "license"),
+            (t("doctor"), "doctor"),
+            (t("emergency"), "emergency"),
             ("Logs", "logs"),
             ("Rotate Token", "rotate"),
             ("Bahasa / Language", "language"),
@@ -216,6 +260,9 @@ def menu_items(mode=None, pending=0, features=None):
         items.append((t("license"), "license"))
         items.append(("Bahasa / Language", "language"))
         items.append(("Advanced Mode", "advanced"))
+    items.append((t("profile"), "profile"))
+    items.append((t("agents"), "agents"))
+    items.append((t("terms"), "terms"))
     items.append((t("help"), "help"))
     items.append((t("exit"), "exit"))
     return items
@@ -228,10 +275,13 @@ MENU_DESCRIPTIONS = {
     "guide": "desc_guide", "approvals": "desc_approvals",
     "settings": "desc_settings", "playbooks": "desc_playbooks",
     "dashboard": "desc_dashboard", "updates": "desc_updates",
+    "audit": "desc_audit",
     "license": "desc_license", "language": "desc_language",
     "easy": "desc_easy", "advanced": "desc_advanced",
     "logs": "desc_logs", "rotate": "desc_rotate", "help": "desc_help",
-    "exit": "desc_exit",
+    "doctor": "desc_doctor", "emergency": "desc_emergency",
+    "profile": "desc_profile", "agents": "desc_agents",
+    "terms": "desc_terms", "exit": "desc_exit",
 }
 
 
@@ -240,20 +290,74 @@ def menu_description(action):
     return t(key) if key else ""
 
 
-def format_menu_lines(items):
-    """Baris menu clean: nomor dan nama saja, tanpa deskripsi."""
-    return ["%2d. %s" % (number, label)
-            for number, (label, _action) in enumerate(items, 1)]
+# Kategori menu utama. Nomor pilihan tidak berubah; kategori
+# hanya judul kelompok di atas itemnya, supaya menu 1-23 enak
+# dikelola dan tidak jadi satu daftar panjang tanpa arah.
+MENU_CATEGORIES = {
+    "advanced": [
+        ("menu_cat_main",
+         {"start", "status", "stop", "pairing", "guide"}),
+        ("menu_cat_work",
+         {"approvals", "settings", "playbooks", "dashboard"}),
+        ("menu_cat_account",
+         {"updates", "audit", "license", "doctor", "emergency",
+          "logs", "rotate"}),
+        ("menu_cat_more",
+         {"language", "easy", "advanced", "profile", "agents",
+          "terms", "help", "exit"}),
+    ],
+    "easy": [
+        ("menu_cat_main",
+         {"start", "status", "stop", "pairing", "guide"}),
+        ("menu_cat_work_account",
+         {"approvals", "dashboard", "license"}),
+        ("menu_cat_more",
+         {"language", "easy", "advanced", "profile", "agents",
+          "terms", "help", "exit"}),
+    ],
+}
+CATEGORY_COLOR = "56;189;248"
 
 
-def print_menu_items(items):
-    for line in format_menu_lines(items):
+def menu_category(action, mode="advanced"):
+    """Kunci kategori satu aksi menu, atau kosong."""
+    for key, actions in MENU_CATEGORIES.get(mode, []):
+        if action in actions:
+            return key
+    return ""
+
+
+def format_menu_lines(items, mode=None):
+    """Baris menu berkategori: judul kelompok, nomor, nama.
+
+    Tanpa deskripsi, clean. Nomor pilihan tetap sama seperti
+    sebelumnya, kategori tidak ikut dipilih.
+    """
+    if mode is None:
+        actions = {action for _label, action in items}
+        mode = "advanced" if actions & {"settings", "playbooks",
+                                         "doctor"} else "easy"
+    lines = []
+    current = None
+    for number, (label, action) in enumerate(items, 1):
+        category = menu_category(action, mode)
+        if category and category != current:
+            current = category
+            lines.append(agentctl.color_text(t(category),
+                                             CATEGORY_COLOR))
+        lines.append("%2d. %s" % (number, label))
+    return lines
+
+
+def print_menu_items(items, mode=None):
+    for line in format_menu_lines(items, mode=mode):
         print(line)
 
 
 HELP_ORDER = [
     "start", "status", "stop", "pairing", "guide", "approvals",
-    "settings", "playbooks", "dashboard", "updates", "license",
+    "settings", "playbooks", "dashboard", "updates", "audit",
+    "license", "doctor", "emergency",
     "logs", "rotate", "language", "easy", "advanced", "help", "exit",
 ]
 HELP_LABELS = {
@@ -270,8 +374,9 @@ HELP_GROUPS = [
     ("help_group_permission",
      ["approvals", "settings", "playbooks", "dashboard"]),
     ("help_group_more",
-     ["updates", "license", "logs", "rotate", "language",
-      "easy", "advanced", "help", "exit"]),
+     ["updates", "audit", "license", "doctor", "emergency", "logs",
+      "rotate", "language", "easy", "advanced", "profile",
+      "agents", "terms", "help", "exit"]),
 ]
 
 _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
@@ -293,61 +398,145 @@ def _help_row(label, description, width):
     return lines
 
 
-def help_lines(features=None, width=None):
-    """Dokumentasi menu untuk submenu Help, EN dan ID.
+def help_blocks(features=None, width=None, is_tty=None):
+    """Blok Help utuh: satu entri tidak terbelah antar halaman.
 
-    Tiga kelompok ringkas, dua kolom sejajar, baris kosong antar
-    kelompok. Tidak ada lagi nama dan penjelasan bertumpuk rapat.
+    Judul kelompok menempel ke entri pertama, peringatan Full
+    Access dan Always Allow selalu utuh dalam satu halaman.
     """
     if width is None:
         width = shutil.get_terminal_size((88, 24)).columns
     width = max(72, min(int(width), 100))
     labels = dict(HELP_LABELS)
     for action in ("approvals", "settings", "playbooks", "dashboard",
-                   "updates", "license", "help", "exit"):
+                   "updates", "license", "doctor", "emergency",
+                   "profile", "agents", "terms", "help", "exit"):
         labels[action] = t(action)
-    lines = [t("help_intro"), ""]
+    labels["audit"] = t("audit_report")
+    blocks = [[t("help_intro"), ""]]
     for group_key, actions in HELP_GROUPS:
-        lines.append(t(group_key))
-        lines.append("-" * len(t(group_key)))
-        for action in actions:
+        heading = [t(group_key), "-" * len(t(group_key))]
+        for index, action in enumerate(actions):
             label = labels[action]
             if action == "dashboard":
                 label = pro_label(label, "dashboard", features)
             elif action == "updates":
                 label = pro_label(label, "priority_update", features)
-            lines += _help_row(label, menu_description(action), width)
-        lines.append("")
-    lines.append(t("help_notes"))
-    lines.append("-" * len(t("help_notes")))
-    lines += _help_row("Pairing", t("help_pairing"), width)
-    lines += _help_row("Account", t("help_account"), width)
-    lines += _help_row("Error", t("help_next"), width)
-    return lines
+            elif action == "audit":
+                label = pro_label(label, "full_access_audit", features)
+            row = _help_row(label, menu_description(action), width)
+            if index == 0:
+                row = heading + row
+            if index == len(actions) - 1:
+                row = row + [""]
+            blocks.append(row)
+    notes = [("Pairing", t("help_pairing")),
+             ("Full Access", t("warn_full_access")),
+             ("Always Allow", t("warn_always_allow")),
+             ("Account", t("help_account")),
+             ("Error", t("help_next"))]
+    for index, (label, text) in enumerate(notes):
+        row = _help_row(label, text, width)
+        if label in ("Full Access", "Always Allow"):
+            # Peringatan risiko kuning bold, sama seperti
+            # print_warning di menu Pairing dan License.
+            row = [agentctl.color_text(line, YELLOW, is_tty=is_tty)
+                   for line in row]
+        if index == 0:
+            row = [t("help_notes"), "-" * len(t("help_notes"))] + row
+        blocks.append(row)
+    return blocks
 
 
-def do_help(input_fn=None, stack=None):
+def help_lines(features=None, width=None, is_tty=None):
+    """Dokumentasi menu untuk submenu Help, EN dan ID."""
+    return [line for block in help_blocks(features, width,
+                                          is_tty=is_tty)
+            for line in block]
+
+
+def _terminal_rows(default=50):
+    try:
+        return max(12, shutil.get_terminal_size((88, default)).lines)
+    except Exception:
+        return default
+
+
+def paginate_blocks(blocks, rows=None, reserve=8):
+    """Susun blok utuh jadi halaman yang muat satu layar.
+
+    Blok tidak terbelah antar halaman kecuali bloknya sendiri
+    lebih tinggi dari satu halaman. Reserve menyisakan ruang
+    breadcrumb, footer halaman, Back, dan prompt.
+    """
+    rows = _terminal_rows() if rows is None else max(12, int(rows))
+    page_size = max(8, rows - int(reserve))
+    pages, current = [], []
+    for block in blocks or []:
+        block = list(block)
+        if len(block) > page_size:
+            if current:
+                pages.append(current)
+                current = []
+            for i in range(0, len(block), page_size):
+                pages.append(block[i:i + page_size])
+            continue
+        if current and len(current) + len(block) > page_size:
+            pages.append(current)
+            current = []
+        current += block
+    if current or not pages:
+        pages.append(current)
+    return pages
+
+
+def help_pages(lines, rows=None):
+    """Halaman Help dari baris atau blok, tanpa membelah entri."""
+    if lines and isinstance(lines[0], (list, tuple)):
+        return paginate_blocks(lines, rows=rows)
+    return paginate_blocks([[line] for line in lines], rows=rows)
+
+
+def show_paged(blocks, stack, input_fn=None, rows=None):
+    """Tampilkan halaman: footer dan prompt benar di halaman akhir."""
     input_fn = input_fn or input
+    pages = paginate_blocks(blocks, rows=rows)
+    page = 0
+    while True:
+        print_nav(stack)
+        for line in pages[page]:
+            print(line)
+        print()
+        last = page + 1 >= len(pages)
+        if len(pages) > 1:
+            print(t("page_last" if last else "page_next")
+                  % (page + 1, len(pages)))
+        print(" 0.", t("back"))
+        prompt = t("page_prompt_last" if last else "page_prompt_next") \
+            if len(pages) > 1 else t("choose_back")
+        choice = input_fn(prompt).strip()
+        if choice == "0":
+            return 0
+        if choice == "":
+            if last:
+                return 0
+            page += 1
+            continue
+        print(t("invalid"))
+        next_step("next_choice")
+
+
+def do_help(input_fn=None, stack=None, rows=None):
     stack = (stack or NavStack()).push(t("help"))
     try:
-        print_nav(stack)
         try:
             features = license_client.status()["features"]
         except Exception:
             features = []
-        for line in help_lines(features):
-            print(line)
-        print()
-        print(" 0.", t("back"))
-        while True:
-            choice = input_fn(t("choose_back")).strip()
-            if choice in ("", "0"):
-                return 0
-            print(t("invalid"))
-            next_step("next_choice")
+        return show_paged(help_blocks(features), stack,
+                          input_fn=input_fn, rows=rows)
     finally:
         stack.pop()
-
 
 # Urutan fitur lisensi yang tetap, Free dulu lalu Pro dan Team.
 LICENSE_FEATURE_ORDER = [
@@ -371,15 +560,21 @@ def license_feature_lines(info):
         lines.append("    " + t("feature_" + name + "_desc"))
     locked = [name for name in LICENSE_FEATURE_ORDER
               if name not in active]
-    if locked:
+    locked_pro = [name for name in locked if name != "team_playbooks"]
+    locked_team = [name for name in locked
+                   if name == "team_playbooks"]
+    if locked_pro:
         lines.append("")
         lines.append(t("license_locked_features") + ":")
-        for name in locked:
-            label = t("feature_" + name)
-            if name == "team_playbooks":
-                label = "%s %s" % (label, team_badge())
-            else:
-                label = pro_label(label, name, active)
+        for name in locked_pro:
+            label = pro_label(t("feature_" + name), name, active)
+            lines.append("  - " + label)
+            lines.append("    " + t("feature_" + name + "_desc"))
+    if locked_team:
+        lines.append("")
+        lines.append(t("license_locked_team") + ":")
+        for name in locked_team:
+            label = team_label(t("feature_" + name), name, active)
             lines.append("  - " + label)
             lines.append("    " + t("feature_" + name + "_desc"))
     return lines
@@ -392,9 +587,11 @@ class NavStack:
     Sesi lama diteruskan ke sesi baru: tiap submenu didorong ke
     tumpukan dengan konteks pilihannya, lalu Kembali melepas satu
     tingkat saja ke menu induknya. Tidak ada lompatan tiba tiba
-    ke menu utama dan informasi yang sudah tampil tidak tertimpa,
-    karena tidak ada clear dan garis pemisah sesi memisahkan
-    tiap tingkat dengan jalur breadcrumb yang jelas.
+    ke menu utama. Tampilan sesi ditimpa di tempat (redraw),
+    bukan dicetak memanjang ke bawah, jadi tidak capek scroll.
+    Breadcrumb tetap menunjukkan jalur sesi saat ini. Output
+    panjang yang memang perlu dibaca (log, audit) tetap tampil
+    penuh dan menunggu Enter sebelum menu digambar ulang.
     """
 
     def __init__(self, root=None):
@@ -428,8 +625,30 @@ class NavStack:
         return " > ".join(title for title, _ctx in self._items)
 
 
+def redraw_screen(out=None):
+    """Timpa tampilan sesi di tempat, bukan printing memanjang.
+
+    Hanya di terminal asli. Output pipa/tes tetap urut biasa.
+    AVELO_NO_REDRAW=1 mematikan untuk yang suka scrollback.
+    """
+    stream = out or sys.stdout
+    if os.environ.get("AVELO_NO_REDRAW", "") == "1":
+        return False
+    if not getattr(stream, "isatty", lambda: False)():
+        return False
+    try:
+        import terminal_animation
+        terminal_animation.enable_ansi()
+    except Exception:
+        pass
+    stream.write("\033[H\033[2J")
+    stream.flush()
+    return True
+
+
 def print_nav(stack):
-    """Garis pemisah sesi plus jalur menu saat ini."""
+    """Gambar ulang sesi di tempat plus jalur menu saat ini."""
+    redraw_screen()
     print("-" * 40)
     print(stack.breadcrumb())
     print()
@@ -548,11 +767,32 @@ def clear():
 _panel_animated = False
 
 
+def emergency_active():
+    """Status emergency dari file bersama menu dan agent."""
+    try:
+        import safety
+        return safety.EmergencyStop(
+            Path(__file__).resolve().parent
+            / "emergency-stop.json").active
+    except Exception:
+        return False
+
+
 def show_header():
     info = agentctl.header_info()
     # Panel planet kecil di header menu, latar transparan.
     global _panel_animated
     panel = []
+    panel_height = 0
+    term_rows = _terminal_rows()
+    mode = menu_mode()
+    # Terminal pendek: panel logo lebih kecil, bukan hilang.
+    # Advanced berkategori 27 baris: panel ikut mengecil di
+    # viewport biasa supaya redraw tetap muat satu layar.
+    if mode == "advanced" and term_rows < 54:
+        panel_columns = 40 if term_rows >= 38 else 32
+    else:
+        panel_columns = 48 if term_rows >= 46 else 40 if term_rows >= 38 else 32
     try:
         import terminal_animation
         terminal_animation.enable_ansi()
@@ -562,18 +802,25 @@ def show_header():
             _panel_animated = True
             if terminal_animation.show_panel_animation(
                     key_pressed=_key_pressed):
+                # Animasi panel sudah menggambar logo; hitung
+                # tingginya supaya batas hasil aksi tetap akurat.
                 panel = []
+                panel_height = len(terminal_animation.panel_lines(
+                    columns=panel_columns))
             else:
-                panel = terminal_animation.panel_lines()
+                panel = terminal_animation.panel_lines(
+                    columns=panel_columns)
+                panel_height = len(panel)
         else:
-            panel = terminal_animation.panel_lines()
+            panel = terminal_animation.panel_lines(
+                columns=panel_columns)
+            panel_height = len(panel)
     except Exception:
         panel = []
     for line in panel:
         print(line)
     print(TITLE)
     print()
-    mode = menu_mode()
     pending = info.get("pending_approvals") or 0
     try:
         license_info = license_client.status(include_owner=True)
@@ -595,20 +842,36 @@ def show_header():
         print("%s : %s" % (label.ljust(width), value))
     if (info.get("probe") or {}).get("state") == "other":
         print(t("port_other") % info["port"])
+    if emergency_active():
+        print(agentctl.color_text(t("emergency_active_header"), RED))
     ready = info["status"] == "RUNNING"
     connection = agentctl.color_text(
         t("connection_ready") if ready else t("connection_waiting"),
         GREEN if ready else YELLOW)
     print("%s \u2022 %s: %s \u2022 %s: %s" % (
         connection, t("permission_summary"),
-        agentctl.mode_label(info.get("mode")),
+        mode_label_colored(info.get("mode")),
         t("pending_summary"), pending))
     print()
     items = menu_items(mode, pending,
                        features=license_info.get("features"))
-    print_menu_items(items)
+    menu_lines = format_menu_lines(items, mode=mode)
+    for line in menu_lines:
+        print(line)
+    # Tinggi header persis, untuk membatasi ringkasan hasil aksi
+    # supaya logo GIF tidak tergulung keluar atas layar redraw.
+    header_lines = panel_height + 2  # panel + judul + baris kosong
+    if greet:
+        header_lines += 2
+    header_lines += len(rows) + 2  # baris status + koneksi + kosong
+    if (info.get("probe") or {}).get("state") == "other":
+        header_lines += 1
+    if emergency_active():
+        header_lines += 1
+    info["header_lines"] = header_lines
     info["menu_mode"] = mode
     info["menu_items"] = items
+    info["menu_lines"] = len(menu_lines)
     info["license"] = license_info
     return info
 
@@ -725,9 +988,28 @@ def do_pairing(input_fn=None):
         print(t("invalid"))
         next_step("next_choice")
         return
+    if role == "owner":
+        print_warning("warn_full_access")
+        if not confirm_yes_no(t("warn_full_access_q"), input_fn):
+            print(t("cancelled"))
+            return
+    print(t("pairing_session_q"))
+    print(" 1.", t("pairing_one_session"))
+    print(" 2.", t("pairing_permanent"))
+    print(" 0.", t("cancel"))
+    session_choice = input_fn(t("choose_0_2")).strip() or "1"
+    if session_choice == "0":
+        print(t("cancelled"))
+        return
+    if session_choice not in ("1", "2"):
+        print(t("invalid"))
+        next_step("next_choice")
+        return
+    session_type = "permanent" if session_choice == "2" else "one_session"
     while True:
         result = agentctl.cmd_pair(
-            SimpleNamespace(minutes=5, scopes="", role=role))
+            SimpleNamespace(minutes=5, scopes="", role=role,
+                            session_type=session_type))
         if result != 0:
             return
         outcome = pairing_countdown()
@@ -759,9 +1041,9 @@ def do_settings(input_fn=None, stack=None):
         print_nav(stack)
         data = agentctl.print_settings()
         print()
-        print(" 1.", agentctl.mode_plain("strict"))
-        print(" 2.", agentctl.mode_plain("balanced"))
-        print(" 3.", agentctl.mode_plain("free"))
+        print(" 1.", agentctl.color_text(agentctl.mode_plain("strict"), GREEN))
+        print(" 2.", agentctl.color_text(agentctl.mode_plain("balanced"), YELLOW))
+        print(" 3.", agentctl.color_text(agentctl.mode_plain("free"), RED))
         print(" 4.", t("revoke_one"))
         print(" 5.", t("revoke_all"))
         print(" 6.", t("clear_session"))
@@ -823,6 +1105,7 @@ def do_approvals(input_fn=None, stack=None):
         print(" 3.", t("allow_forever"))
         print(" 4.", t("deny"))
         print(" 0.", t("skip"))
+        print_warning("warn_always_allow")
         if mode == "strict":
             print(t("strict_note"))
         choice = input_fn(t("choose_0_4_plain")).strip()
@@ -1234,7 +1517,9 @@ def do_playbooks(input_fn=None, stack=None):
             try:
                 books = playbook_module.list_playbooks(
                     include_custom=license_client.has_feature(
-                        "custom_playbook"))
+                        "custom_playbook"),
+                    include_team=license_client.has_feature(
+                        "team_playbooks"))
                 for number, book in enumerate(books, 1):
                     state = (t("playbook_cached") if book.get("cached")
                              else t("playbook_on_demand"))
@@ -1247,6 +1532,7 @@ def do_playbooks(input_fn=None, stack=None):
             print(" 1.", t("playbook_detail"))
             print(" 2.", t("playbook_candidates_menu"))
             print(" 3.", pro_label(t("playbook_custom"), "custom_playbook"))
+            print(" 4.", team_label(t("playbook_team")))
             print(" 0.", t("back"))
             choice = input_fn(t("choose_0_4_plain")).strip()
             if choice in ("", "0"):
@@ -1257,6 +1543,10 @@ def do_playbooks(input_fn=None, stack=None):
             if choice == "3":
                 if require_pro("custom_playbook"):
                     _playbook_custom(input_fn, stack)
+                continue
+            if choice == "4":
+                if require_team():
+                    _playbook_team(input_fn, stack)
                 continue
             if choice != "1":
                 print(t("invalid"))
@@ -1341,6 +1631,158 @@ def do_mode(input_fn=None, stack=None):
 
 
 
+def do_doctor(input_fn=None, stack=None, rows=None):
+    """Doctor lengkap sebagai submenu berhalaman.
+
+    Hasil tidak lagi diringkas ke baris terakhir di bawah menu
+    (yang memotong cek awal), tetapi tampil utuh per halaman
+    dengan breadcrumb, footer, dan prompt yang benar.
+    """
+    # Warna diputuskan dari terminal asli sebelum output
+    # ditangkap ke buffer; buffer bukan tty, jadi tanpa ini
+    # [OK] Doctor tampil putih padahal Guide hijau.
+    is_tty = getattr(sys.stdout, "isatty", lambda: False)()
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        result = agentctl.cmd_doctor(
+            SimpleNamespace(process_label="menu", is_tty=is_tty))
+    lines = buffer.getvalue().splitlines()
+    blocks, current = [], []
+    for line in lines:
+        plain = _ANSI_RE.sub("", line)
+        if plain.startswith(("[OK]", "[!]", "[NOT READY]", "[BELUM]",
+                             "[WARNING]", "[PERINGATAN]")):
+            if current:
+                blocks.append(current)
+            current = [line]
+        elif current and (line.startswith("       ") or not line.strip()):
+            current.append(line)
+        else:
+            if current:
+                blocks.append(current)
+            current = [line]
+    if current:
+        blocks.append(current)
+    stack = (stack or NavStack()).push(t("doctor"))
+    try:
+        show_paged(blocks, stack, input_fn=input_fn, rows=rows)
+    finally:
+        stack.pop()
+    return result
+
+
+def do_emergency(input_fn=None):
+    input_fn = input_fn or input
+    import safety
+    stop = safety.EmergencyStop(
+        Path(__file__).resolve().parent / "emergency-stop.json")
+    if stop.active:
+        answer = input_fn(t("emergency_clear_q")).strip().lower()
+        if answer in ("y", "yes", "ya"):
+            stop.clear()
+            print(t("emergency_cleared"))
+        return 0
+    answer = input_fn(t("emergency_q")).strip().lower()
+    if answer in ("y", "yes", "ya"):
+        stop.trigger("menu")
+        print(t("emergency_done"))
+    return 0
+
+
+def do_terms(input_fn=None, stack=None):
+    input_fn = input_fn or input
+    stack = (stack or NavStack()).push(t("terms"))
+    try:
+        print_nav(stack)
+        print(agentctl.format_terms(
+            avelo_core.terms_text(i18n.language()),
+            width=terminal_width()))
+        print()
+        print(" 0.", t("back"))
+        while True:
+            if input_fn(t("choose_back")).strip() in ("", "0"):
+                return 0
+            print(t("invalid"))
+    finally:
+        stack.pop()
+
+
+def do_profile(input_fn=None, stack=None):
+    input_fn = input_fn or input
+    stack = (stack or NavStack()).push(t("profile"))
+    try:
+        while True:
+            print_nav(stack)
+            data = avelo_core.load_profiles()
+            active = avelo_core.active_profile()
+            print(t("profile_active") + ":", active["name"])
+            print(" ", t("access") + ":",
+                  agentctl.role_label(active["role"]), "|",
+                  t("permission_type") + ":",
+                  mode_label_colored(active["permission_type"]),
+                  "| Popup:", t("yes") if active["popup"] else t("no"))
+            names = list(data["profiles"])
+            for number, name in enumerate(names, 1):
+                mark = " *" if name == active["name"] else ""
+                print("%2d." % number, t("profile_choose") + ":",
+                      name + mark)
+            print("%2d." % (len(names) + 1), t("profile_new"))
+            print(" 0.", t("back"))
+            choice = input_fn(
+                t("choose_0_n") % (len(names) + 1)).strip()
+            if choice in ("", "0"):
+                return 0
+            try:
+                index = int(choice)
+            except ValueError:
+                print(t("invalid")); continue
+            if 1 <= index <= len(names):
+                avelo_core.set_active_profile(names[index - 1])
+                print(t("profile_saved")); continue
+            if index == len(names) + 1:
+                name = input_fn(t("profile_name_q")).strip() or active["name"]
+                popup = confirm_yes_no(t("profile_popup_q"), input_fn)
+                avelo_core.upsert_profile(dict(active, name=name, popup=popup))
+                print(t("profile_saved")); continue
+            print(t("invalid"))
+    finally:
+        stack.pop()
+
+
+def do_agents(input_fn=None, stack=None):
+    input_fn = input_fn or input
+    stack = (stack or NavStack()).push(t("agents"))
+    try:
+        print_nav(stack)
+        rows = agentctl.connected_agents()
+        if not rows:
+            print(t("agents_none"))
+        for row in rows:
+            who = row.get("name") or "-"
+            if row.get("provider"):
+                who += " \u00b7 " + row["provider"]
+            if row.get("model"):
+                who += " \u00b7 " + row["model"]
+            print("-", who)
+            print(" ", t("status_label") + ":",
+                  row.get("status") or "-",
+                  "|", t("task") + ":", row.get("task") or "-",
+                  "|", t("access") + ":",
+                  agentctl.role_label(row.get("role")),
+                  "|", t("session_label") + ":",
+                  t("pairing_permanent").split(" - ")[0]
+                  if row.get("session_type") == "permanent"
+                  else t("pairing_one_session").split(" - ")[0])
+        print()
+        print(" 0.", t("back"))
+        while True:
+            if input_fn(t("choose_back")).strip() in ("", "0"):
+                return 0
+            print(t("invalid"))
+    finally:
+        stack.pop()
+
+
 def do_license(input_fn=None, stack=None, client=None):
     """Submenu Lisensi: status tier, sisa masa, laptop terikat,
     masukkan key, validasi online, unbind. Easy dan Advanced."""
@@ -1353,6 +1795,8 @@ def do_license(input_fn=None, stack=None, client=None):
             info = client.status(include_owner=True) \
                 if client is license_client else client.status()
             print(t("account") + ":", account_label(info))
+            for line in team_info_lines(info):
+                print(line)
             greet = greeting(info)
             if greet:
                 print(greet)
@@ -1361,9 +1805,11 @@ def do_license(input_fn=None, stack=None, client=None):
                 print(line)
             print()
             if info.get("expires_at"):
-                print(t("license_expires") + ":", info["expires_at"])
+                print(t("license_expires") + ":",
+                      agentctl.friendly_date(info["expires_at"]))
             if info.get("offline_until"):
-                print(t("license_offline") + ":", info["offline_until"])
+                print(t("license_offline") + ":",
+                      agentctl.friendly_date(info["offline_until"]))
             print(t("license_device") + ":",
                   info.get("device_hash_short") or "-")
             if info.get("reason"):
@@ -1371,11 +1817,15 @@ def do_license(input_fn=None, stack=None, client=None):
             if not info.get("has_key"):
                 print(t("license_none"))
             print()
+            print_warning("warn_full_access")
+            print_warning("warn_always_allow")
+            print()
             print(" 1.", t("license_enter"))
             print(" 2.", t("license_validate"))
             print(" 3.", t("license_unbind"))
+            print(" 4.", t("license_trial"))
             print(" 0.", t("back"))
-            choice = input_fn(t("choose_0_3")).strip()
+            choice = input_fn(t("choose_0_4_license")).strip()
             print()
             if choice in ("", "0"):
                 return 0
@@ -1410,6 +1860,14 @@ def do_license(input_fn=None, stack=None, client=None):
                     run_with_loading(t("loading_license"),
                                      client.deactivate)
                     print(t("license_unbound"))
+                elif choice == "4":
+                    email = input_fn(t("license_email_q")).strip()
+                    result = run_with_loading(
+                        t("loading_license"),
+                        lambda: client.request_trial(
+                            email, version=agentctl.VERSION))
+                    print(t("license_trial_done")
+                          % result["tier"].capitalize())
                 else:
                     print(t("invalid"))
                     continue
@@ -1435,6 +1893,108 @@ def do_license(input_fn=None, stack=None, client=None):
             print(t("done") + ".")
     finally:
         stack.pop()
+
+
+def team_info_lines(info):
+    """Baris Team satu key per anggota. Kosong bila bukan Team."""
+    if str(info.get("tier") or "").lower() != "team":
+        return []
+    team = info.get("team") or {}
+    lines = []
+    if team.get("team_name"):
+        lines.append(t("license_team_name") + ": "
+                     + str(team["team_name"]))
+    member = team.get("member_name") or info.get("owner_name")
+    if member:
+        lines.append(t("license_member") + ": " + str(member))
+    used, total = team.get("seats_used"), team.get("seats_total")
+    if used is not None and total is not None:
+        lines.append(t("license_seat") + ": %s/%s" % (used, total))
+    elif team.get("seat_id"):
+        lines.append(t("license_seat") + ": " + str(team["seat_id"]))
+    lines.append(t("license_team_hint"))
+    return lines
+
+
+def _playbook_team(input_fn, stack):
+    """Submenu playbook tim: daftar bersama dan bagikan custom."""
+    import playbooks as playbook_module
+    stack.push(t("playbook_team"))
+    try:
+        while True:
+            print_nav(stack)
+            entries = playbook_module.list_team_playbooks()
+            if not entries:
+                print(t("playbook_team_none"))
+            for entry in entries:
+                state = t("playbook_valid") if entry.get("valid") \
+                    else t("playbook_invalid")
+                print("-", entry.get("name"),
+                      "v%s" % entry.get("version"), "(%s)" % state)
+                for problem in entry.get("problems") or []:
+                    print("  ", problem)
+            print(t("playbook_team_dir") + ":",
+                  playbook_module.team_playbook_dir())
+            print()
+            print(" 1.", t("playbook_team_share"))
+            print(" 0.", t("back"))
+            choice = input_fn(t("choose_0_4_plain")).strip()
+            if choice in ("", "0"):
+                return 0
+            if choice != "1":
+                print(t("invalid"))
+                continue
+            if not require_pro("custom_playbook"):
+                continue
+            custom = [entry for entry in
+                      playbook_module.list_custom_playbooks()
+                      if entry.get("valid")]
+            if not custom:
+                print(t("playbook_custom_none"))
+                continue
+            for number, entry in enumerate(custom, 1):
+                print("%2d. %s" % (number, entry.get("name")))
+            pick = input_fn(t("playbook_choose")).strip()
+            try:
+                chosen = custom[int(pick) - 1]
+            except (ValueError, IndexError):
+                print(t("cancelled"))
+                continue
+            try:
+                result = playbook_module.share_playbook(
+                    chosen.get("id"))
+            except Exception as exc:
+                print(exc)
+                if confirm_yes_no(t("playbook_overwrite_q"),
+                                  input_fn):
+                    try:
+                        result = playbook_module.share_playbook(
+                            chosen.get("id"), overwrite=True)
+                    except Exception as exc2:
+                        print(exc2)
+                        continue
+                else:
+                    print(t("cancelled"))
+                    continue
+            print(t("playbook_team_shared") % result["path"])
+            print(t("done") + ".")
+    finally:
+        stack.pop()
+
+
+def do_audit_report(out_path=None, lang=None):
+    """Laporan audit ringkas. Fitur Pro full_access_audit."""
+    if not require_pro("full_access_audit"):
+        return 2
+    import audit_report
+    lang = lang or i18n.language()
+    if out_path is None:
+        out_path = (Path(__file__).resolve().parent
+                    / "audit-report.md")
+    saved = audit_report.write_report(out_path, lang=lang)
+    print(t("audit_saved") % saved)
+    print(audit_report.build_report(lang=lang))
+    return 0
 
 
 def _activate_dashboard_tab(url):
@@ -1491,6 +2051,21 @@ def do_dashboard(opener=None):
     return 0
 
 
+def result_limit(header_lines, item_count, rows=None, cap=12):
+    """Baris ringkasan hasil yang muat tanpa menggulung logo.
+
+    Menu Advanced 23 item berkategori 27 baris + header
+    berlogo + hasil Doctor 12 baris melebihi viewport, logo
+    GIF hilang dari atas layar
+    sesudah aksi. Batasi ringkasan ke ruang yang tersisa;
+    baris terakhir (kesimpulan) tetap yang ditampilkan.
+    """
+    rows = _terminal_rows() if rows is None else max(12, int(rows))
+    # header + item + kosong + judul hasil + prompt
+    available = rows - int(header_lines) - int(item_count) - 4
+    return max(0, min(int(cap), available))
+
+
 def _summary_lines(text, limit=6):
     """Baris terakhir hasil aksi, untuk ditampilkan lagi di
     atas prompt supaya tidak tertutup redraw menu panjang."""
@@ -1501,7 +2076,8 @@ def _summary_lines(text, limit=6):
 
 # Aksi tanpa input di tengah jalan. Hasilnya ditangkap lalu
 # ringkasannya tampil lagi tepat di atas prompt berikutnya.
-_CAPTURE_ACTIONS = {"start", "status", "stop", "logs", "dashboard", ""}
+_CAPTURE_ACTIONS = {"start", "status", "stop", "logs", "dashboard",
+                    "audit", ""}
 
 
 def main():
@@ -1514,13 +2090,20 @@ def main():
     stack = NavStack()
     last_result = []
     while True:
+        # Sesi ditimpa di tempat: menu tidak dicetak memanjang
+        # tiap putaran, tidak capek scroll.
+        redraw_screen()
         info = show_header()
         items = info.get("menu_items") or menu_items()
         if last_result:
-            print()
-            print(t("last_result"))
-            for line in last_result:
-                print(line)
+            limit = result_limit(info.get("header_lines") or 17,
+                                 info.get("menu_lines") or len(items))
+            shown = last_result[-limit:] if limit else []
+            if shown:
+                print()
+                print(t("last_result"))
+                for line in shown:
+                    print(line)
             last_result = []
         try:
             choice = input(t("choose") % len(items)).strip()
@@ -1574,8 +2157,20 @@ def main():
                 do_playbooks(stack=stack)
             elif action == "dashboard":
                 do_dashboard()
+            elif action == "audit":
+                do_audit_report()
             elif action == "license":
                 do_license(stack=stack)
+            elif action == "doctor":
+                do_doctor(stack=stack)
+            elif action == "emergency":
+                do_emergency()
+            elif action == "profile":
+                do_profile(stack=stack)
+            elif action == "agents":
+                do_agents(stack=stack)
+            elif action == "terms":
+                do_terms(stack=stack)
             elif action == "help":
                 do_help(stack=stack)
             elif action in ("easy", "advanced"):
@@ -1585,15 +2180,22 @@ def main():
                 next_step("next_choice")
         if capture:
             printed = buffer.getvalue()
-            print(printed, end="")
-            last_result = _summary_lines(printed)
+            if action in ("logs", "audit"):
+                # Output panjang memang perlu dibaca dan di-scroll.
+                # Tampil penuh, tunggu Enter, baru menu ditimpa.
+                print(printed, end="")
+                if sys.stdout.isatty():
+                    try:
+                        input(t("press_enter_back"))
+                    except (EOFError, KeyboardInterrupt):
+                        pass
+                last_result = []
+            else:
+                # Hasil singkat tidak dicetak memanjang; ringkasannya
+                # tampil di atas prompt pada gambar ulang berikutnya.
+                last_result = _summary_lines(printed, limit=12)
         if exit_result is not None:
             return exit_result
-        # Tanpa jeda Enter dan tanpa clear: menu langsung tampil lagi,
-        # tidak ada layar blank setelah simpan atau pilihan selesai.
-        print()
-        print("-" * 40)
-        print(stack.breadcrumb())
 
 
 if __name__ == "__main__":

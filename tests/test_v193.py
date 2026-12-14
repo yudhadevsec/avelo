@@ -24,8 +24,8 @@ import verify
 
 
 def test_version_193():
-    assert agent.VERSION == "1.9.4"
-    assert agentctl.VERSION == "1.9.4"
+    assert agent.VERSION == "1.9.5"
+    assert agentctl.VERSION == "1.9.5"
 
 
 # --- Update checker ---
@@ -68,12 +68,12 @@ def test_update_check_daily_cache(tmp_path):
     assert first["asset"]["sha256"] == "a" * 64
     assert first["from_cache"] is False
     second = update_checker.check_for_update(
-        "1.9.3", cache_file=cache, fetcher=fetcher, now=2000)
+        "1.9.3", cache_file=cache, fetcher=fetcher, now=1100)
     assert second["from_cache"] is True
     assert len(calls) == 1
     third = update_checker.check_for_update(
         "1.9.3", cache_file=cache, fetcher=fetcher,
-        now=1000 + 24 * 3600 + 1)
+        now=1000 + 5 * 60 + 1)
     assert third["from_cache"] is False
     assert len(calls) == 2
     assert "token" not in cache.read_text().lower().replace(
@@ -712,7 +712,7 @@ def test_i18n_new_strings_both_languages():
     assert i18n.t("update_later", "id") == "Nanti"
     assert i18n.t("update_skip", "en") == "Skip this version"
     advanced_en = [label for label, _ in menu.menu_items("advanced")]
-    assert advanced_en[-3] in ("Easy Mode",)
+    assert "Easy Mode" in advanced_en and advanced_en[-1] in ("Exit", "Keluar")
     assert advanced_en[-2] == "Help"
     assert advanced_en[-1] in ("Exit", "Keluar")
 
@@ -765,6 +765,8 @@ def test_version_switch_downgrade_yn_cancel_keeps_list(
 def test_version_switch_yn_download_install_and_rollback_note(
         monkeypatch, capsys):
     monkeypatch.setenv("AVELO_LANGUAGE", "en")
+    # Simulasikan laptop v1.9.4 yang update ke v1.9.5.
+    monkeypatch.setattr(menu.agentctl, "VERSION", "1.9.4")
     installed = []
     prompts = []
     answers = iter(["1", "y", "y", "0"])

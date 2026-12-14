@@ -3,10 +3,16 @@ from __future__ import annotations
 import argparse, hashlib, re, ipaddress, json, os, secrets, socket, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
+import avelo_core
 import i18n
 
 def L(en, id_text):
     return en if i18n.language() == "en" else id_text
+
+
+def friendly_date(value):
+    """Satu format tanggal lisensi: 13 Jan 2027, 09:43 WIB."""
+    return avelo_core.format_license_date(value)
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = Path(os.environ.get("AGENT_REMOTE_CONFIG", BASE_DIR / "config.json"))
@@ -22,7 +28,7 @@ CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clie
 PERMISSIONS_FILE = Path(os.environ.get("AGENT_REMOTE_PERMISSIONS_FILE", BASE_DIR / "permissions.json"))
 TASKS_FILE = Path(os.environ.get("AGENT_REMOTE_TASKS_FILE", BASE_DIR / "tasks.json"))
 WATCHDOG_FILE = Path(os.environ.get("AGENT_REMOTE_WATCHDOG_FILE", BASE_DIR / "watchdog.py"))
-VERSION = "1.9.4"
+VERSION = "1.9.5"
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROLES = ("owner", "operator", "viewer", "auditor")
 MODES = ("strict", "balanced", "free")
@@ -666,6 +672,8 @@ def pending_approvals():
 
 
 def decide_approval(approval_id, decision, pin=""):
+    if decision in ("always_allow", "always_allow_forever"):
+        print_warning("warn_always_allow")
     port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
     code, data = request(
         "/approvals/%s/decide-local" % approval_id, "POST",
@@ -748,13 +756,124 @@ def cmd_approvals(args):
 
 
 def cmd_approve(args):
+    if getattr(args, "native", False):
+        import safety
+        answer = safety.native_approval(
+            "Avelo",
+            L("Approve request %s?" % args.approval_id,
+              "Setujui permintaan %s?" % args.approval_id))
+        if answer is None:
+            print(L("Native dialog unavailable. Use the menu.",
+                    "Dialog native tidak tersedia. Pakai menu."))
+            return 2
+        args.decision = "allow_once" if answer else "deny"
     return decide_approval(args.approval_id, args.decision, args.pin)
+
+
+
+def print_warning(key):
+    """Peringatan kuning terbungkus selebar terminal."""
+    import shutil
+    import textwrap
+    width = min(110, max(60, shutil.get_terminal_size(
+        (88, 24)).columns - 2))
+    for line in textwrap.wrap(i18n.t(key), width) or [i18n.t(key)]:
+        print(color_text(line, "255;193;7"))
+
+def doctor_checks(probes=None, process_label="menu"):
+    """Doctor: Guide plus lisensi, emergency, allowlist, MCP."""
+    import license_client
+    import safety
+    result = guide_checks(probes)
+    checks = list(result.get("checks") or [])
+    info = license_client.status()
+    checks.append(_guide_check(
+        "Account", True, avelo_core.plan_label(info["tier"]),
+        L("Activate in the License menu.",
+          "Aktifkan di menu Lisensi.")))
+    emergency_file = BASE_DIR / "emergency-stop.json"
+    stop = safety.EmergencyStop(emergency_file)
+    checks.append(_guide_check(
+        "Emergency stop", not stop.active,
+        safety.HOTKEY_LABEL,
+        L("Clear it in the Advanced menu on this laptop.",
+          "Bersihkan di menu Advanced laptop ini.")))
+    try:
+        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        config = {}
+    # Folder memakai root efektif yang sama dengan agent, jadi
+    # Doctor tidak menulis 0/5 padahal file_roots ada 3 folder.
+    roots = config.get("allowed_roots") or []
+    if not roots:
+        home = Path.home()
+        roots = [str(home / name) for name in
+                 ("Documents", "Downloads", "Desktop")
+                 if (home / name).exists()] or [str(home)]
+    summary = safety.allowlist_summary(config, effective_roots=roots)
+    configured = sum(1 for value in summary.values() if value)
+    checks.append(_guide_check(
+        "Allowlist", True,
+        "%d/5 %s, %d %s" % (configured, L("configured", "diatur"),
+                             summary.get("folder") or 0,
+                             L("folder" if summary.get("folder") == 1
+                               else "folders", "folder")),
+        L("Optional. Set allowed_apps, allowed_commands, "
+          "allowed_domains, allowed_tools in config.json.",
+          "Opsional. Atur allowed_apps, allowed_commands, "
+          "allowed_domains, allowed_tools di config.json.")))
+    rss = avelo_core.process_rss_mb()
+    # RAM proses ini saja: menu dan agent proses berbeda, angka
+    # keduanya beda dan harus berlabel supaya tidak dikira bocor.
+    checks.append(_guide_check(
+        "RAM", rss < 250,
+        "%s: %.1f MB" % (process_label, rss) if rss else "-",
+        L("Restart Avelo if RAM keeps growing.",
+          "Restart Avelo bila RAM terus naik.")))
+    checks.append(_guide_check(
+        L("Local MCP", "MCP lokal"),
+        (BASE_DIR / "avelo_mcp.py").exists(),
+        "avelo_mcp.py",
+        L("Reinstall Avelo.", "Pasang ulang Avelo.")))
+    ready = all(check.get("ok") for check in checks)
+    return {"ok": ready, "ready": ready, "checks": checks,
+            "account": info["tier"],
+            "summary": "Ready to set" if ready else
+            L("%d of %d checks not passed.",
+              "%d dari %d cek belum lulus.") % (
+                sum(1 for c in checks if not c.get("ok")), len(checks))}
+
+
+def cmd_doctor(args):
+    result = doctor_checks(process_label=getattr(
+        args, "process_label", "agentctl"))
+    print_guide(result, title="Doctor Avelo",
+                is_tty=getattr(args, "is_tty", None))
+    print("Account:", avelo_core.plan_label(result["account"]))
+    return 0 if result["ready"] else 1
+
+
+def cmd_emergency(args):
+    import safety
+    stop = safety.EmergencyStop(BASE_DIR / "emergency-stop.json")
+    if getattr(args, "clear", False):
+        status = stop.clear()
+        print(L("Emergency stop cleared.",
+                "Emergency stop dibersihkan."))
+    else:
+        status = stop.trigger("menu")
+        print(L("Emergency stop active. Hotkey: ",
+                "Emergency stop aktif. Hotkey: ")
+              + safety.HOTKEY_LABEL)
+    audit_local("emergency_stop", str(status.get("active")))
+    return 0
 
 
 def firewall_rule_ok(port=None, runner=None):
     """Cek aturan firewall Avelo. Hanya Windows yang bisa membuktikan."""
     if os.name != "nt":
-        return False, "Hanya bisa dicek di Windows."
+        return False, L("Can only be checked on Windows.",
+                        "Hanya bisa dicek di Windows.")
     run = runner or (lambda cmd: subprocess.run(
         cmd, capture_output=True, text=True, timeout=15,
         **hidden_subprocess_kwargs()))
@@ -762,13 +881,16 @@ def firewall_rule_ok(port=None, runner=None):
         result = run(["netsh", "advfirewall", "firewall", "show", "rule",
                       "name=Avelo"])
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, "Cek firewall gagal: %s" % exc
+        return False, L("Firewall check failed: %s",
+                        "Cek firewall gagal: %s") % exc
     text = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0 or "Avelo" not in text:
-        return False, "Belum ada."
+        return False, L("Not set up yet.", "Belum ada.")
     if port and str(port) not in text:
-        return False, "Aturan firewall ada, tapi port %s tidak terbaca." % port
-    return True, "Siap."
+        return False, L(
+            "Firewall rule exists, but port %s could not be read.",
+            "Aturan firewall ada, tapi port %s tidak terbaca.") % port
+    return True, L("Ready.", "Siap.")
 
 
 def _guide_check(name, ok, detail, fix):
@@ -876,25 +998,30 @@ def guide_status_label(check, env=None, is_tty=None):
     return color_text(L("[NOT READY]", "[BELUM]"), "255;82;82", env=env, is_tty=is_tty)
 
 
-def print_guide(result=None):
+def print_guide(result=None, title="Guide Avelo", is_tty=None):
+    # is_tty diteruskan pemanggil yang menangkap output ke buffer
+    # (Doctor di menu), supaya [OK] tetap hijau seperti Guide.
     result = result or guide_checks()
-    print("Guide Avelo")
+    print(title)
     print()
     for check in result["checks"]:
-        print("%s %s: %s" % (guide_status_label(check),
+        print("%s %s: %s" % (guide_status_label(check, is_tty=is_tty),
                              check["name"], check["detail"]))
         if not check["ok"] and check["fix"]:
             print("       ", check["fix"])
     print()
+    summary = result.get("summary") or (
+        "Ready to set" if result.get("ready") else
+        L("Some checks not passed.", "Sebagian cek belum lulus."))
     if result.get("ready"):
-        print(color_text(result["summary"], "0;230;118"))
+        print(color_text(summary, "0;230;118", is_tty=is_tty))
     else:
-        print(color_text(result["summary"], "255;82;82"))
+        print(color_text(summary, "255;82;82", is_tty=is_tty))
     return result
 
 
 def cmd_guide(args):
-    result = print_guide()
+    result = print_guide(is_tty=getattr(args, "is_tty", None))
     return 0 if result["ready"] else 1
 
 def cmd_init(args):
@@ -1088,14 +1215,15 @@ def normalize_pairing_code(code):
 def pairing_hash(code):
     return hashlib.sha256(normalize_pairing_code(code).encode()).hexdigest()
 
-def create_pairing_code(minutes=5, now=None, scopes=None, role="operator"):
+def create_pairing_code(minutes=5, now=None, scopes=None, role="operator", session_type="one_session"):
     raw = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
     code = raw[:4] + "-" + raw[4:]
     created = int(time.time() if now is None else now)
     write_json(PAIRING_FILE, {
         "code_hash": pairing_hash(code), "created_at": created,
         "expires_at": created + max(1, int(minutes)) * 60, "attempts": 0, "max_attempts": 5,
-        "scopes": scopes, "role": role})
+        "scopes": scopes, "role": role,
+        "session_type": session_type if session_type in ("one_session", "permanent") else "one_session"})
     return code
 
 def pairing_state(now=None):
@@ -1138,7 +1266,8 @@ def _box_line(text, side, styled=None):
         + " " * pad + side
 
 
-def pairing_box(code, role, minutes, address, encoding=None):
+def pairing_box(code, role, minutes, address, encoding=None,
+                session_type="one_session"):
     """Tabel pairing rapi. Kode besar secara visual dan bold."""
     top, bottom, side = box_chars(encoding)
     spaced = " ".join(str(code))
@@ -1147,6 +1276,10 @@ def pairing_box(code, role, minutes, address, encoding=None):
         (L("Access Level", "Level Akses"), role_label(role), False),
         (L("Valid", "Berlaku"),
          L("%d minutes, one time", "%d menit, sekali pakai") % minutes, False),
+        (L("Session", "Sesi"),
+         L("Permanent, until revoked", "Permanent (Selamanya)")
+         if session_type == "permanent"
+         else L("One Session", "One Session (Satu Sesi)"), False),
         (L("Address", "Alamat"), str(address), False),
     ]
     lines = [top]
@@ -1162,10 +1295,15 @@ def cmd_pair(args):
     minutes = max(1, min(int(getattr(args, "minutes", 5) or 5), 15))
     scopes = [item.strip() for item in str(getattr(args, "scopes", "") or "").split(",") if item.strip()] or None
     role = normalize_role(getattr(args, "role", "") or "operator")
+    session_type = getattr(args, "session_type", "one_session")
+    if session_type not in ("one_session", "permanent"):
+        session_type = "one_session"
     if role not in ROLES:
         print("Pilihan tidak dikenal. Pilih Full Access, Control, "
               "View Only, atau Log Only.")
         return 2
+    if role == "owner":
+        print_warning("warn_full_access")
     if not status_data():
         print("Avelo belum jalan. Pilih Start dulu.")
         return 1
@@ -1174,7 +1312,8 @@ def cmd_pair(args):
     port = read_json(STATE_FILE).get("port") or read_json(CONFIG_FILE).get("port") or 8765
     for base in ["http://127.0.0.1:%s" % port] + agent_urls():
         status, data = request("/pair/create", "POST",
-                               {"minutes": minutes, "scopes": scopes, "role": role},
+                               {"minutes": minutes, "scopes": scopes, "role": role,
+                                "session_type": session_type},
                                base=base)
         if status == 200 and data.get("code"):
             code = data["code"]
@@ -1184,11 +1323,12 @@ def cmd_pair(args):
     if not code:
         # Agent versi lama belum punya endpoint ini. Tulis lokal bila izin ada.
         try:
-            code = create_pairing_code(minutes=minutes, scopes=scopes, role=role)
+            code = create_pairing_code(minutes=minutes, scopes=scopes, role=role, session_type=session_type)
         except OSError:
             print("Pairing gagal. Stop lalu Start lagi.")
             return 1
-    for line in pairing_box(code, role, minutes, agent_url()):
+    for line in pairing_box(code, role, minutes, agent_url(),
+                            session_type=session_type):
         print(line)
     return 0
 
@@ -1242,13 +1382,59 @@ def cmd_update(args):
     return menu_module.do_updates(force=bool(getattr(args, "force", False)))
 
 
+def _team_gate(feature="team_playbooks"):
+    """True bila Team aktif. Selain itu diarahkan ke Lisensi."""
+    import license_client
+    if license_client.has_feature(feature):
+        return True
+    print(color_text("\u2605 TEAM", "255;145;0"),
+          L("This feature is Team only.",
+            "Fitur ini hanya untuk Team."))
+    print(L("Next step: activate a Team licence in the License "
+            "menu. One key per member.",
+            "Langkah berikutnya: aktifkan lisensi Team di menu "
+            "Lisensi. Satu key per anggota."))
+    return False
+
+
 def cmd_playbooks(args):
     import playbooks as playbook_module
+    if (getattr(args, "team", False)
+            or getattr(args, "share", "")):
+        if not _team_gate():
+            return 2
     if (getattr(args, "validate", "")
             or getattr(args, "import_path", "")
-            or getattr(args, "custom", False)):
+            or getattr(args, "custom", False)
+            or getattr(args, "share", "")):
         if not _pro_gate("custom_playbook"):
             return 2
+    if getattr(args, "share", ""):
+        try:
+            result = playbook_module.share_playbook(
+                args.share,
+                overwrite=bool(getattr(args, "overwrite", False)))
+        except Exception as exc:
+            print(exc)
+            return 1
+        print(L("Playbook shared to the team folder:",
+                "Playbook dibagikan ke folder tim:"), result["path"])
+        return 0
+    if getattr(args, "team", False):
+        entries = playbook_module.list_team_playbooks()
+        if not entries:
+            print(L("No team playbooks yet.",
+                    "Belum ada playbook tim."))
+            print(playbook_module.team_playbook_dir())
+            return 0
+        for entry in entries:
+            state = "valid" if entry.get("valid") else \
+                L("invalid", "tidak valid")
+            print("-", entry.get("name"),
+                  "v%s" % entry.get("version"), "(%s)" % state)
+            for problem in entry.get("problems") or []:
+                print("  ", problem)
+        return 0
     if getattr(args, "validate", ""):
         result = playbook_module.validate_playbook_file(args.validate)
         if result["ok"]:
@@ -1293,7 +1479,9 @@ def cmd_playbooks(args):
             result = playbook_module.ensure_playbook(
                 query,
                 include_custom=license_client.has_feature(
-                    "custom_playbook"))
+                    "custom_playbook"),
+                include_team=license_client.has_feature(
+                    "team_playbooks"))
         except Exception as exc:
             print(exc)
             return 1
@@ -1311,7 +1499,9 @@ def cmd_playbooks(args):
         import license_client
         for book in playbook_module.list_playbooks(
                 include_custom=license_client.has_feature(
-                    "custom_playbook")):
+                    "custom_playbook"),
+                include_team=license_client.has_feature(
+                    "team_playbooks")):
             state = "cache" if book.get("cached") else "on-demand"
             print("-", book.get("name"),
                   "v%s" % book.get("version"), "(%s)" % state)
@@ -1322,6 +1512,103 @@ def cmd_playbooks(args):
     print(L("Candidates waiting for approval:",
             "Kandidat menunggu persetujuan:"), len(pending))
     return 0
+
+def connected_agents():
+    """Agent terhubung dari clients.json plus sesi aktif bila ada."""
+    rows = []
+    for client in read_json(CLIENTS_FILE).get("clients") or []:
+        if not isinstance(client, dict) or client.get("disabled"):
+            continue
+        rows.append({
+            "name": client.get("name") or "client",
+            "provider": client.get("provider") or "",
+            "model": client.get("model") or "",
+            "status": client.get("status") or "connected",
+            "task": client.get("task") or "",
+            "role": client.get("role") or "",
+            "session_type": client.get("session_type") or "permanent",
+        })
+    return rows
+
+
+def cmd_agents(args):
+    rows = connected_agents()
+    if not rows:
+        print(L("No agent connected yet.", "Belum ada agent terhubung."))
+        return 0
+    for row in rows:
+        who = row["name"]
+        if row.get("provider"):
+            who += " \u00b7 " + row["provider"]
+        if row.get("model"):
+            who += " \u00b7 " + row["model"]
+        print("-", who)
+        print(" ", L("Status", "Status") + ":", row["status"],
+              "|", L("Task", "Tugas") + ":", row["task"] or "-",
+              "|", L("Access", "Akses") + ":",
+              role_label(row.get("role")),
+              "|", L("Session", "Sesi") + ":",
+              L("Permanent", "Permanent (Selamanya)")
+              if row.get("session_type") == "permanent"
+              else L("One Session", "One Session (Satu Sesi)"))
+    return 0
+
+
+def cmd_profile(args):
+    if getattr(args, "name", ""):
+        profile = avelo_core.upsert_profile({
+            "name": args.name, "role": args.role,
+            "permission_type": args.permission_type,
+            "popup": not args.no_popup})
+        print(L("Profile saved:", "Profil tersimpan:"), profile["name"])
+        return 0
+    data = avelo_core.load_profiles()
+    print(L("Active profile:", "Profil aktif:"), data["active"])
+    for name, profile in data["profiles"].items():
+        print("-", name, role_label(profile.get("role")),
+              mode_label(profile.get("permission_type")),
+              "popup" if profile.get("popup") else "no-popup")
+    return 0
+
+
+def cmd_terms(args):
+    print(format_terms(avelo_core.terms_text(i18n.language())))
+    return 0
+
+
+def format_terms(text, width=None):
+    """Terms rapi: judul, lalu tiap nomor paragraf sendiri."""
+    import shutil
+    import textwrap
+    if width is None:
+        width = min(110, max(60, shutil.get_terminal_size(
+            (88, 24)).columns - 2))
+    lines = [line.strip() for line in str(text).splitlines()
+             if line.strip()]
+    if not lines:
+        return ""
+    out = [lines[0], ""]
+    for item in lines[1:]:
+        out.extend(textwrap.wrap(item, width,
+                                 subsequent_indent="   ") or [item])
+        out.append("")
+    return "\n".join(out).rstrip()
+
+
+def cmd_audit_report(args):
+    """Laporan audit ringkas. Fitur Pro full_access_audit."""
+    if not _pro_gate("full_access_audit"):
+        return 2
+    import audit_report
+    lang = i18n.language()
+    fmt = getattr(args, "format", "") or "md"
+    out = getattr(args, "out", "") or str(
+        Path(__file__).resolve().parent / ("audit-report." + fmt))
+    saved = audit_report.export_report(out, lang=lang, fmt=fmt)
+    print(i18n.t("audit_saved") % saved)
+    print(audit_report.build_report(lang=lang))
+    return 0
+
 
 def cmd_dashboard(args):
     import menu as menu_module
@@ -1339,6 +1626,10 @@ def cmd_license(args):
                 key = license_client.read_secret(
                     i18n.t("license_key_q"))
             info = license_client.activate(key, version=VERSION)
+        elif args.action == "trial":
+            email = getattr(args, "email", "") or input(
+                i18n.t("license_email_q"))
+            info = license_client.request_trial(email, version=VERSION)
         elif args.action == "validate":
             info = license_client.validate(version=VERSION)
         elif args.action == "deactivate":
@@ -1360,6 +1651,8 @@ def cmd_license(args):
         import license_client as _lc
         info = _lc.status(include_owner=True)
     print("Account:", menu_module.account_label(info))
+    for line in menu_module.team_info_lines(info):
+        print(line)
     greet = menu_module.greeting(info)
     if greet:
         print(greet)
@@ -1368,10 +1661,11 @@ def cmd_license(args):
         print(line)
     print()
     if info.get("expires_at"):
-        print(L("Expires:", "Berlaku sampai:"), info["expires_at"])
+        print(L("Expires:", "Berlaku sampai:"),
+              friendly_date(info["expires_at"]))
     if info.get("offline_until"):
         print(L("Offline until:", "Offline sampai:"),
-              info["offline_until"])
+              friendly_date(info["offline_until"]))
     print(L("Bound laptop:", "Laptop terikat:"),
           info.get("device_hash_short") or "-")
     if info.get("reason"):
@@ -1397,6 +1691,9 @@ def main(argv=None):
     pair.add_argument("--scopes", default="", help="read,file,shell,gui,admin")
     pair.add_argument("--role", default="operator",
                       help="full-access, control, view-only, log-only")
+    pair.add_argument("--session-type", default="one_session",
+                      choices=("one_session", "permanent"),
+                      help="one_session hangus setelah sesi, permanent sampai dicabut")
     pair.set_defaults(func=cmd_pair)
     logs = sub.add_parser("logs", help="lihat log terakhir")
     logs.add_argument("--lines", type=int, default=50); logs.add_argument("--audit", action="store_true")
@@ -1413,9 +1710,11 @@ def main(argv=None):
     approvals.set_defaults(func=cmd_approvals)
     approve = sub.add_parser("approve", help="putuskan approval dari laptop ini")
     approve.add_argument("approval_id")
-    approve.add_argument("--decision", required=True,
+    approve.add_argument("--decision", default="",
                          help="allow_once, always_allow, always_allow_forever, deny")
     approve.add_argument("--pin", default="")
+    approve.add_argument("--native", action="store_true",
+                         help="dialog Yes/No native Windows")
     approve.set_defaults(func=cmd_approve)
     guide = sub.add_parser("guide", help="cek kesiapan, Ready to set")
     guide.set_defaults(func=cmd_guide)
@@ -1440,16 +1739,51 @@ def main(argv=None):
     playbooks_cmd.add_argument(
         "--overwrite", action="store_true",
         help="ganti custom playbook yang sudah ada saat impor")
+    playbooks_cmd.add_argument(
+        "--team", action="store_true",
+        help="daftar playbook tim bersama, fitur Team")
+    playbooks_cmd.add_argument(
+        "--share", default="", metavar="ID",
+        help="bagikan custom playbook ke folder tim, fitur Team")
     playbooks_cmd.set_defaults(func=cmd_playbooks)
     dashboard_cmd = sub.add_parser(
         "dashboard", help="buka dashboard pemilik lokal")
     dashboard_cmd.set_defaults(func=cmd_dashboard)
+    audit_cmd = sub.add_parser(
+        "audit-report", help="laporan audit ringkas, fitur Pro")
+    audit_cmd.add_argument(
+        "--out", default="",
+        help="path file laporan")
+    audit_cmd.add_argument(
+        "--format", default="md", choices=("md", "csv", "pdf"),
+        help="format laporan audit")
+    audit_cmd.set_defaults(func=cmd_audit_report)
     license_cmd = sub.add_parser(
         "license", help="status dan aktivasi lisensi")
     license_cmd.add_argument(
         "action", nargs="?", default="status",
-        choices=("status", "activate", "validate", "deactivate"))
+        choices=("status", "activate", "validate", "deactivate", "trial"))
+    license_cmd.add_argument("--email", default="",
+                             help="email trial Pro")
     license_cmd.set_defaults(func=cmd_license)
+    doctor = sub.add_parser(
+        "doctor", help="satu cek kesiapan Avelo")
+    doctor.set_defaults(func=cmd_doctor)
+    emergency = sub.add_parser(
+        "emergency-stop", help="hentikan semua kontrol jarak jauh")
+    emergency.add_argument("--clear", action="store_true",
+                           help="bersihkan emergency stop")
+    emergency.set_defaults(func=cmd_emergency)
+    agents_cmd = sub.add_parser("agents", help="agent terhubung, provider, status")
+    agents_cmd.set_defaults(func=cmd_agents)
+    profile_cmd = sub.add_parser("profile", help="profil lokal, awet setelah update")
+    profile_cmd.add_argument("--name", default="")
+    profile_cmd.add_argument("--role", default="operator")
+    profile_cmd.add_argument("--permission-type", default="balanced")
+    profile_cmd.add_argument("--no-popup", action="store_true")
+    profile_cmd.set_defaults(func=cmd_profile)
+    terms_cmd = sub.add_parser("terms", help="syarat penggunaan")
+    terms_cmd.set_defaults(func=cmd_terms)
     version = sub.add_parser("version", help="lihat versi"); version.set_defaults(func=lambda args: print(VERSION) or 0)
     args = parser.parse_args(argv)
     return args.func(args)
