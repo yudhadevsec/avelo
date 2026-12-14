@@ -2,6 +2,25 @@
 
 ## 1.9.4
 
+### Fixed after first release
+
+- Licence key paste in the License menu and `agentctl license
+  activate`. Windows `getpass` reads Ctrl+V as one control
+  character in the legacy console, so a pasted key arrived
+  near-empty and the server refused it with `bad_request`.
+  The key prompt now pastes from the clipboard on Ctrl+V,
+  shows one star per character, strips pasted whitespace and
+  quotes, and refuses an empty or too-short key locally
+  without sending anything to the server.
+- Licence key entry formats itself. Paste or type with or
+  without strips, with spaces, in lower or upper case: the
+  prompt shows grouped stars `*****-****-****-****` with a
+  count like `(17/17)`, strips appear automatically between
+  groups and are never typed by hand, Backspace crosses groups
+  without leaving a stray strip, and a wrong length is refused
+  locally in English and Indonesia with the count entered and
+  the `AVELO-XXXX-XXXX-XXXX` example. Nothing is sent.
+
 License client for the freemium tiers. Free works without a key.
 Pro and Team activate through the license server, bound to one
 laptop, with a signed token verified locally, offline grace,

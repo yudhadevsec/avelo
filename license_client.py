@@ -39,18 +39,207 @@ TIER_FEATURES = {
              "team_playbooks"),
 }
 VALIDATE_INTERVAL_SECONDS = 24 * 3600
+# Format key server. Pengguna tidak perlu mengetik stripnya.
+KEY_EXAMPLE = "AVELO-XXXX-XXXX-XXXX"
+KEY_GROUPS = (5, 4, 4, 4)
+KEY_COMPACT_LENGTH = sum(KEY_GROUPS)  # 17, tanpa strip
+KEY_INPUT_LIMIT = 64
 
 
 class LicenseError(Exception):
-    def __init__(self, code, status=0, message=""):
+    def __init__(self, code, status=0, message="",
+                 actual_length=None, expected_length=None):
         super().__init__(message or code)
         self.code = code
         self.status = status
         self.message = message or code
+        self.actual_length = actual_length
+        self.expected_length = expected_length
 
 
 def endpoint():
     return os.environ.get("AVELO_LICENSE_URL", DEFAULT_ENDPOINT).rstrip("/")
+
+
+def compact_key(value):
+    """Ambil karakter key saja: huruf dan angka, selalu kapital.
+
+    Strip, spasi, baris baru, tanda kutip, penanda bracketed
+    paste, dan karakter kontrol dibuang. Jadi tempelan dengan
+    strip, tanpa strip, ber-spasi, huruf kecil, atau huruf
+    besar semuanya jadi bentuk yang sama.
+    """
+    text = str(value or "")
+    text = text.replace("\x1b[200~", "").replace("\x1b[201~", "")
+    return "".join(ch for ch in text.upper() if ch.isalnum())
+
+
+def format_key(value):
+    """Susun key jadi kelompok AVELO-XXXX-XXXX-XXXX.
+
+    Strip dibuat otomatis sesudah kelompok pertama 5 karakter,
+    lalu tiap 4 karakter. Pengguna tidak mengetik strip manual.
+    Karakter berlebih tetap ditampilkan berkelompok supaya
+    hitungan panjang yang salah terlihat jelas.
+    """
+    compact = compact_key(value)
+    groups = []
+    pos = 0
+    for size in KEY_GROUPS:
+        if pos >= len(compact):
+            break
+        groups.append(compact[pos:pos + size])
+        pos += size
+    while pos < len(compact):
+        groups.append(compact[pos:pos + 4])
+        pos += 4
+    return "-".join(groups)
+
+
+def normalize_key(value):
+    """Bentuk kanonis licence key yang dikirim ke server."""
+    return format_key(value)
+
+
+def masked_key(value):
+    """Tampilan aman key: satu bintang per karakter, strip otomatis."""
+    return "".join(
+        ch if ch == "-" else "*" for ch in format_key(value))
+
+
+def key_length_error(value):
+    """LicenseError bila panjang atau awalan key salah, else None."""
+    compact = compact_key(value)
+    if len(compact) == KEY_COMPACT_LENGTH and \
+            compact.startswith("AVELO"):
+        return None
+    return LicenseError(
+        "invalid_format", status=400,
+        message="expected %d characters without strips like %s, "
+                "got %d" % (KEY_COMPACT_LENGTH, KEY_EXAMPLE,
+                            len(compact)),
+        actual_length=len(compact),
+        expected_length=KEY_COMPACT_LENGTH)
+
+
+def _clipboard_text():
+    """Teks clipboard Windows, atau kosong bila tidak bisa dibaca."""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        # Handle dan pointer 64-bit wajib dinyatakan, kalau tidak
+        # ctypes memotongnya jadi int 32-bit dan clipboard gagal.
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.GetClipboardData.argtypes = [ctypes.c_uint]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        if not user32.OpenClipboard(None):
+            return ""
+        try:
+            handle = user32.GetClipboardData(13)  # CF_UNICODETEXT
+            if not handle:
+                return ""
+            locked = kernel32.GlobalLock(handle)
+            if not locked:
+                return ""
+            try:
+                return ctypes.wstring_at(locked)
+            finally:
+                kernel32.GlobalUnlock(handle)
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return ""
+
+
+def read_secret(prompt, getwch_fn=None, clipboard_fn=None, out=None):
+    """Baca key termasking, strip kelompok muncul otomatis.
+
+    getpass bawaan Windows membaca msvcrt.getwch tanpa echo dan
+    tanpa dukungan tempel: di console lama Ctrl+V masuk sebagai
+    satu karakter kontrol, pengguna tidak melihat apa pun, lalu
+    Enter mengirim key nyaris kosong ke server. Pembaca ini
+    menangani Ctrl+V dari clipboard, menampilkan satu bintang
+    per karakter dalam kelompok AVELO-XXXX-XXXX-XXXX plus
+    hitungan (masuk/17), dan membuang karakter kontrol lain.
+    Strip dan spasi yang diketik manual diabaikan, Backspace
+    menghapus karakter terakhir dan strip kelompok ikut hilang
+    atau muncul mengikuti posisi, jadi tidak ada strip yatim.
+    """
+    import sys
+    out = out if out is not None else sys.stdout
+    if getwch_fn is None and os.name != "nt":
+        import getpass
+        value = normalize_key(getpass.getpass(prompt))
+        out.write("%s%s (%d/%d)\n" % (
+            prompt, masked_key(value), len(compact_key(value)),
+            KEY_COMPACT_LENGTH))
+        out.flush()
+        return value
+    if getwch_fn is None:
+        import msvcrt
+        getwch_fn = msvcrt.getwch
+    clipboard_fn = clipboard_fn or _clipboard_text
+    chars = []
+    drawn = [0]
+
+    def draw():
+        # Gambar ulang satu baris: prompt, bintang berkelompok,
+        # hitungan. Sisa tampilan lama sesudah Backspace atau
+        # Ctrl+U ditimpa spasi, tanpa ANSI, aman di console lama.
+        line = "%s%s (%d/%d)" % (
+            prompt, masked_key("".join(chars)), len(chars),
+            KEY_COMPACT_LENGTH)
+        pad = max(0, drawn[0] - len(line))
+        out.write("\r" + line + " " * pad)
+        if pad:
+            out.write("\r" + line)
+        drawn[0] = len(line)
+        out.flush()
+
+    def add(text):
+        for ch in compact_key(text):
+            if len(chars) >= KEY_INPUT_LIMIT:
+                break
+            chars.append(ch)
+        draw()
+
+    draw()
+    while True:
+        ch = getwch_fn()
+        if ch in ("\r", "\n"):
+            draw()
+            out.write("\n")
+            out.flush()
+            return format_key("".join(chars))
+        if ch == "\x03":
+            out.write("\n")
+            out.flush()
+            raise KeyboardInterrupt
+        if ch == "\x16":  # Ctrl+V: tempel dari clipboard
+            add(clipboard_fn())
+            continue
+        if ch in ("\x08", "\x7f"):  # Backspace, lompat kelompok rapi
+            if chars:
+                chars.pop()
+            draw()
+            continue
+        if ch == "\x15":  # Ctrl+U: hapus semua
+            chars.clear()
+            draw()
+            continue
+        if ch in ("\x00", "\xe0"):  # tombol fungsi, lewati kodenya
+            getwch_fn()
+            continue
+        if ch.isalnum():
+            add(ch)
+        # Strip, spasi, dan tanda lain sengaja diabaikan: strip
+        # kelompok dibuat otomatis, bukan diketik manual.
 
 
 def config_dir():
@@ -401,9 +590,13 @@ def _store_response(key, dev_hash, data, now=None):
 
 
 def activate(key, version="", opener=None, dev_hash=None, now=None):
-    key = str(key or "").strip()
-    if not key:
-        raise LicenseError("invalid_format", status=400)
+    error = key_length_error(key)
+    if error is not None:
+        # Jangan kirim key kosong, sisa karakter kontrol, atau
+        # panjang salah ke server. Ini kegagalan input lokal,
+        # bukan key ditolak. Pesan membawa hitungan masuknya.
+        raise error
+    key = normalize_key(key)
     dev_hash = dev_hash or device_hash()
     _status, data = _request("POST", "/v1/activate", {
         "license_key": key,
@@ -416,8 +609,8 @@ def activate(key, version="", opener=None, dev_hash=None, now=None):
 
 def validate(version="", opener=None, dev_hash=None, now=None):
     store = load_store()
-    key = str(store.get("license_key") or "")
-    if not key:
+    key = normalize_key(store.get("license_key"))
+    if len(compact_key(key)) < 4:
         return status(now=now)
     dev_hash = dev_hash or device_hash()
     try:
@@ -443,8 +636,8 @@ def validate(version="", opener=None, dev_hash=None, now=None):
 
 def deactivate(opener=None, dev_hash=None):
     store = load_store()
-    key = str(store.get("license_key") or "")
-    if not key:
+    key = normalize_key(store.get("license_key"))
+    if len(compact_key(key)) < 4:
         return status()
     dev_hash = dev_hash or device_hash()
     _request("POST", "/v1/deactivate", {

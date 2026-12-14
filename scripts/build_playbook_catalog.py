@@ -27,7 +27,9 @@ def build_catalog(playbook_dir: Path = PLAYBOOK_DIR) -> dict:
         playbook_file = folder / "playbook.json"
         if not folder.is_dir() or not playbook_file.exists():
             continue
-        raw = playbook_file.read_bytes()
+        # Normalisasi CRLF checkout Windows ke LF, bentuk byte
+        # yang sama dengan file di repo dan unduhan GitHub.
+        raw = playbook_file.read_bytes().replace(b"\r\n", b"\n")
         book = json.loads(raw.decode("utf-8"))
         entries.append({
             "id": book["id"],

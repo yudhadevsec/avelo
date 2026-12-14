@@ -37,7 +37,8 @@ FORBIDDEN_DIRS = {
 }
 FORBIDDEN_SUFFIXES = (".pid", ".log", ".jsonl", ".tmp", ".part", ".pyc")
 # Laporan internal dan screenshot benchmark lokal bukan isi paket.
-FORBIDDEN_ROOT_PREFIXES = ("LAPORAN-", "benchmark-")
+FORBIDDEN_ROOT_PREFIXES = ("LAPORAN-", "benchmark-",
+                           "PROMPT-", "UJI-")
 
 
 def version_from_agent(root: Path = ROOT) -> str:

@@ -1,0 +1,3 @@
+# Katalog playbook menyimpan hash dan ukuran byte persis.
+# Checkout Windows tidak boleh mengubah LF menjadi CRLF.
+Playbook/**/*.json text eol=lf
