@@ -43,7 +43,7 @@ jobs:
           $version = "3.12.8"
           $url = "https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip"
           Invoke-WebRequest $url -OutFile python-embed.zip
-          Expand-Archive python-embed.zip -DestinationPath runtime
+          Expand-Archive python-embed.zip -DestinationPath runtime -Force
           $pth = Get-ChildItem runtime -Filter "python*._pth" | Select-Object -First 1
           $lines = Get-Content $pth.FullName
           $lines = $lines -replace "^#import site", "import site"
@@ -72,4 +72,5 @@ jobs:
           files: |
             dist/Avelo-*.zip
             dist/Avelo-*.zip.sha256
+          overwrite_files: true
           generate_release_notes: true
