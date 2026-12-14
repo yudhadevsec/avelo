@@ -30,7 +30,8 @@ from typing import Any, Callable, Optional
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_REPO = "yudhadevsec/avelo"
-CHECK_INTERVAL_SECONDS = 24 * 60 * 60
+# Cek release GitHub tiap 5 menit. GitHub adalah source of truth.
+CHECK_INTERVAL_SECONDS = 5 * 60
 API_ROOT = "https://api.github.com"
 
 # File lokal pemilik. Tidak pernah ditimpa update dan tidak pernah
@@ -42,6 +43,7 @@ PRESERVED_FILES = (
     "update-cache.json", "license.json", "playbook-candidates.json",
     "learned-playbooks.json", "navigation-map.json",
     "agent.log", "audit.jsonl", "sessions.jsonl", "startup.log",
+    "avelo.log", "profiles.json", "build-hash.txt",
 )
 
 MESSAGES = {
@@ -483,15 +485,49 @@ def select_asset(release: dict, version: str) -> Optional[dict]:
     }
 
 
+def hash_prefix(value) -> str:
+    """7 karakter hash pertama, pembanding build yang ringkas."""
+    text = str(value or "").strip().lower()
+    if text.startswith("sha256:"):
+        text = text[len("sha256:"):]
+    return text[:7] if re.fullmatch(r"[0-9a-f]{7,64}", text) else ""
+
+
+def local_build_hash(base_dir=None) -> str:
+    """Hash zip build terpasang, ditulis installer saat update.
+
+    Tanpa file ini hash lokal tidak diketahui dan perbandingan
+    hash dilewati jujur, bukan ditebak.
+    """
+    root = Path(base_dir or BASE_DIR)
+    for candidate in (root / "build-hash.txt",
+                      root.parent / "build-hash.txt"):
+        try:
+            text = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if hash_prefix(text):
+            return text.lower().replace("sha256:", "")
+    return ""
+
+
 def release_result(release: dict, current_version: str,
                    lang: str = "id",
                    current_published_at: str = "",
-                   now: Optional[float] = None) -> dict:
+                   now: Optional[float] = None,
+                   current_hash: str = "") -> dict:
     latest = normalize_version(release.get("tag_name") or release.get("name") or "")
     if not latest:
         raise UpdateError("no_release", lang)
     asset = select_asset(release, latest)
-    available = is_newer(latest, current_version)
+    # Versi sama tetapi 7 hash pertama beda berarti build baru di
+    # GitHub. GitHub release adalah source of truth.
+    remote_hash = (asset or {}).get("sha256") or ""
+    hash_changed = bool(
+        normalize_version(latest) == normalize_version(current_version)
+        and hash_prefix(current_hash) and hash_prefix(remote_hash)
+        and hash_prefix(current_hash) != hash_prefix(remote_hash))
+    available = is_newer(latest, current_version) or hash_changed
     published_at = str(release.get("published_at") or "")
     current_published_at = str(
         current_published_at
@@ -503,6 +539,9 @@ def release_result(release: dict, current_version: str,
         "current_version": current_version,
         "latest_version": latest,
         "update_available": available,
+        "hash_changed": hash_changed,
+        "current_hash_prefix": hash_prefix(current_hash),
+        "latest_hash_prefix": hash_prefix(remote_hash),
         "asset": asset,
         "html_url": str(release.get("html_url") or ""),
         "published_at": published_at,
@@ -526,9 +565,9 @@ def check_for_update(current_version: str, lang: str = "id",
                      fetcher: Optional[Callable] = None,
                      current_fetcher: Optional[Callable] = None,
                      now: Optional[float] = None) -> dict:
-    """Cek release terbaru, maksimal sekali sehari tanpa force.
+    """Cek release terbaru tiap 5 menit tanpa force.
 
-    Hasil dan kegagalan sama sama dicache sehari supaya menu tidak
+    Hasil dan kegagalan sama sama dicache 5 menit supaya menu tidak
     menembak GitHub berulang. Versi yang dilewati pemilik tidak
     ditawarkan lagi.
     """
@@ -557,7 +596,8 @@ def check_for_update(current_version: str, lang: str = "id",
             release = fetcher(settings["repo"], settings["token"])
         else:
             release = fetch_latest_release(settings["repo"], settings["token"])
-        result = release_result(release, current_version, lang, now=now)
+        result = release_result(release, current_version, lang, now=now,
+                                current_hash=local_build_hash())
         if result.get("update_available") \
                 and not result.get("current_published_at"):
             # Tanggal release versi terpasang memberi umur
@@ -622,7 +662,9 @@ def check_for_update(current_version: str, lang: str = "id",
             "html_url", "published_at", "current_published_at",
             "summary", "summary_lines", "behind_days",
             "update_age_days", "age_days", "far_behind",
-            "notification", "message", "repo", "has_token")}})
+            "notification", "message", "repo", "has_token",
+            "hash_changed", "current_hash_prefix",
+            "latest_hash_prefix")}})
     try:
         _write_json(cache_file, cache)
     except OSError:
@@ -640,7 +682,7 @@ def skip_version(version: str, cache_file: Optional[Path] = None) -> dict:
 
 def mark_later(cache_file: Optional[Path] = None,
                now: Optional[float] = None) -> dict:
-    """Nanti: tidak mengubah apa apa. Cache harian menahan prompt."""
+    """Nanti: tidak mengubah apa apa. Cache 5 menit menahan prompt."""
     cache_file = cache_file or cache_path()
     cache = _read_json(cache_file)
     cache["later_at"] = time.time() if now is None else now
@@ -777,28 +819,37 @@ def install_update(zip_path: Path, current_dir: Path, version: str,
                 with archive.open(name) as source, \
                         destination.open("wb") as handle:
                     shutil.copyfileobj(source, handle, length=1024 * 1024)
-        if not (staging / "agent.py").exists() or not (staging / "Start.bat").exists():
+        app_dir = staging / "app" if (staging / "app" / "agent.py").exists() else staging
+        if not (app_dir / "agent.py").exists() or not (staging / "Start.bat").exists():
             raise ValueError("Paket update tidak lengkap. agent.py atau Start.bat hilang.")
         copied = []
-        # Custom playbook pengguna ikut ke folder baru.
-        custom_old = current_dir / "custom-playbooks"
-        if custom_old.is_dir():
-            custom_new = staging / "custom-playbooks"
-            custom_new.mkdir(parents=True, exist_ok=True)
-            for item in custom_old.iterdir():
-                if item.is_file():
-                    shutil.copy2(item, custom_new / item.name)
-            copied.append("custom-playbooks/")
+        # Custom dan team playbook pengguna ikut ke folder baru.
+        for folder in ("custom-playbooks", "team-playbooks"):
+            old_dir = current_dir / "app" / folder
+            if not old_dir.is_dir():
+                old_dir = current_dir / folder
+            if old_dir.is_dir():
+                new_dir = app_dir / folder
+                new_dir.mkdir(parents=True, exist_ok=True)
+                for item in old_dir.iterdir():
+                    if item.is_file():
+                        shutil.copy2(item, new_dir / item.name)
+                copied.append(folder + "/")
         for name in PRESERVED_FILES:
-            source = current_dir / name
+            source = current_dir / "app" / name
+            if not source.is_file():
+                source = current_dir / name
             if source.is_file():
-                shutil.copy2(source, staging / name)
+                shutil.copy2(source, app_dir / name)
                 copied.append(name)
                 if os.name != "nt" and name in ("token.txt", "config.json"):
                     try:
-                        (staging / name).chmod(0o600)
+                        (app_dir / name).chmod(0o600)
                     except OSError:
                         pass
+        if expected_sha256:
+            (app_dir / "build-hash.txt").write_text(
+                expected_sha256.strip().lower() + "\n", encoding="utf-8")
         if target.exists():
             target.rmdir()
         staging.replace(target)

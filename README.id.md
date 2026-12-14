@@ -11,7 +11,7 @@ lewat Tailscale: screenshot, mouse, keyboard, shell, file, dan
 task queue dalam satu agent. Tanpa installer. Tanpa GUI terpisah.
 Python sudah termasuk di paket rilis.
 
-Versi 1.9.4. Sebelumnya bernama Agent Remote Controller.
+Versi 1.9.5. Sebelumnya bernama Agent Remote Controller.
 
 ## Bekerja dengan agent kamu
 
@@ -185,6 +185,12 @@ Level Akses ditentukan saat pairing. Ini menentukan siapa boleh apa.
 Pairing lama tanpa role tetap Control dengan scope penuh,
 jadi koneksi lama tidak putus.
 
+Peringatan: Full Access jalan tanpa approval, termasuk aksi
+berisiko dan pengaturan izin. Berikan hanya ke agent yang
+benar-benar kamu percaya. Cabut lewat Rotate Token atau Stop.
+Memilih Full Access saat pairing menampilkan peringatan ini
+dan meminta konfirmasi [y/N].
+
 ## Jenis Izin
 
 Jenis Izin menentukan kapan Avelo minta izin dulu.
@@ -206,6 +212,9 @@ Permintaan izin diputuskan pemilik laptop di menu Permintaan Izin:
 - Tolak
 
 Di Strict, dua pilihan Selalu izinkan tidak bisa dipakai.
+Peringatan: Selalu izinkan melewati approval untuk jenis aksi
+ini berikutnya. Pilihan tetap juga berlaku setelah Avelo
+dimulai lagi. Cabut di Pengaturan Izin.
 Izin sementara hanya berlaku selama Avelo jalan.
 Izin tetap tersimpan lokal sampai dicabut di Pengaturan Izin.
 Tidak ada yang bisa menyetujui permintaannya sendiri.
@@ -353,8 +362,9 @@ berdiri sendiri dan bisa diklik bila jadi satu-satunya kandidat.
 
 Advanced Mode, Dashboard Pemilik, membuka halaman lokal dari
 agent di `http://127.0.0.1:8765/dashboard`. Isinya status,
-versi, sesi aktif, tim terhubung, tugas aktif, dan permintaan
-izin. Setujui atau tolak butuh token pemilik yang diketik di
+versi, ringkasan multi laptop berisi laptop ini dan client
+terhubung, sesi aktif, tim terhubung, tugas aktif, dan
+permintaan izin. Setujui atau tolak butuh token pemilik yang diketik di
 form, plus PIN bila dipasang. Halaman hanya jalan dari laptop
 ini lewat loopback. Tidak pernah terekspos ke internet publik,
 dan token tidak pernah masuk URL atau cookie.
@@ -416,7 +426,7 @@ Detail: [SECURITY.md](SECURITY.md).
 - [CHANGELOG.md](CHANGELOG.md): perubahan tiap versi
 - [SECURITY.md](SECURITY.md): aturan token dan akses
 - [BUILD-RUNTIME.md](BUILD-RUNTIME.md): paket rilis
-- [RELEASE-NOTES-v1.9.4.md](RELEASE-NOTES-v1.9.4.md): rilis ini
+- [RELEASE-NOTES-v1.9.5.md](RELEASE-NOTES-v1.9.5.md): rilis ini
 - [Playbook/README.md](Playbook/README.md): playbook on-demand
 - [LICENSE](LICENSE): Apache License 2.0
 
@@ -424,3 +434,21 @@ Detail: [SECURITY.md](SECURITY.md).
 
 Apache License 2.0. Copyright 2026 Yudha Pratama.
 Lihat [LICENSE](LICENSE).
+
+## v1.9.5
+
+Doctor, Emergency Stop dengan Ctrl+Alt+Shift+E,
+Set-of-Mark, wait_text, verifier batch, background job,
+approval native, allowlist, prompt injection guard, MCP
+lokal Doctor dan marks, dan client Trial Pro yang
+diputuskan server. Team tetap satu key per anggota, shared
+team playbooks, dan dashboard multi laptop. Menu clean,
+English dan Indonesia, label bintang PRO ungu cerah dan
+bintang TEAM oranye cerah yang hilang setelah aktif.
+
+## v1.9.5
+
+Free Plan, Pro Plan, Team Plan. Pairing One Session or
+Permanent. Compact token-saving responses, dark customizable
+dashboard, audit export MD/CSV/PDF, Terms menu, local
+profiles, update check every 5 minutes by hash prefix.

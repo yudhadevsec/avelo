@@ -42,8 +42,8 @@ def license_config(tmp_path, monkeypatch):
 
 
 def test_version_194():
-    assert agent.VERSION == "1.9.4"
-    assert agentctl.VERSION == "1.9.4"
+    assert agent.VERSION == "1.9.5"
+    assert agentctl.VERSION == "1.9.5"
 
 
 def test_ed25519_rfc8032_vector():
@@ -268,24 +268,27 @@ def test_menu_order_logical_and_described(monkeypatch):
     monkeypatch.setenv("AVELO_LANGUAGE", "id")
     easy = [a for _l, a in menu.menu_items("easy")]
     assert easy == ["start", "status", "stop", "pairing", "guide",
-                    "dashboard", "license", "language", "advanced", "help",
-                    "exit"]
+                    "dashboard", "license", "language", "advanced",
+                    "profile", "agents", "terms", "help", "exit"]
     easy_pending = [a for _l, a in menu.menu_items("easy", pending=1)]
     assert easy_pending[5] == "approvals"
     advanced = [a for _l, a in menu.menu_items("advanced")]
     assert advanced == ["start", "status", "stop", "pairing", "guide",
                         "approvals", "settings", "playbooks",
-                        "dashboard", "updates", "license", "logs",
-                        "rotate", "language", "easy", "help", "exit"]
+                        "dashboard", "updates", "audit", "license",
+                        "doctor", "emergency", "logs", "rotate",
+                        "language", "easy", "profile", "agents",
+                        "terms", "help", "exit"]
     # Tiap pilihan punya penjelasan satu kalimat, bukan daftar koma.
     for action in set(easy + advanced):
         text = menu.menu_description(action)
         assert text.endswith(".") and "," not in text.split(".")[0][:0]
         assert len(text) > 15
     lines = menu.format_menu_lines(menu.menu_items("advanced"))
-    assert lines[0] == " 1. Start"
-    assert lines[1] == " 2. Status"  # tanpa deskripsi, clean
-    assert "16. Help" in lines and "17. Keluar" in lines
+    assert lines[0] == "Utama"  # kategori di atas kelompoknya
+    assert lines[1] == " 1. Start"
+    assert lines[2] == " 2. Status"  # tanpa deskripsi, clean
+    assert "22. Help" in lines and "23. Keluar" in lines
     help_text = "\n".join(menu.help_lines([]))
     assert "Nyalakan Avelo supaya agent bisa terhubung." in help_text
     # Nomor sejajar: label mulai di kolom yang sama.
@@ -310,6 +313,7 @@ def test_license_features_explained_not_comma_list(monkeypatch):
     assert "Remote Dasar" in text
     assert "Lihat layar dan kendalikan mouse serta keyboard." in text
     assert "Fitur Pro, belum aktif:" in text
+    assert "Fitur Team, belum aktif:" in text
     assert "OCR Klik Teks \u2605 PRO" in text
     assert "Playbook Tim \u2605 TEAM" in text
     # Nama internal mentah tidak tampil sebagai daftar koma.
@@ -417,15 +421,16 @@ def test_menu_result_repeated_above_next_prompt(capsys, monkeypatch):
     monkeypatch.setattr(menu, "show_intro", lambda: None)
     monkeypatch.setattr(menu, "clear", lambda: None)
     monkeypatch.setattr(menu, "check_update_on_open", lambda: None)
-    # 6 Dashboard (Free, pesan Pro), lalu 11 Keluar.
-    answers = iter(["6", "11"])
+    # 6 Dashboard (Free, pesan Pro), lalu 14 Keluar.
+    answers = iter(["6", "14"])
     monkeypatch.setattr("builtins.input",
                         lambda prompt="": next(answers))
     assert menu.main() == 0
     out = capsys.readouterr().out
     assert "Hasil terakhir:" in out
-    # Pesan Pro tampil saat aksi dan lagi di atas prompt.
-    assert out.count("Fitur ini hanya untuk Pro.") >= 2
+    # Sesi ditimpa: pesan Pro tampil sekali sebagai ringkasan
+    # di atas prompt, tidak dicetak memanjang dua kali.
+    assert out.count("Fitur ini hanya untuk Pro.") == 1
 
 
 def test_dashboard_tab_reused_via_cdp(monkeypatch):
@@ -465,7 +470,9 @@ def test_help_menu_clean_and_documented(capsys, monkeypatch):
         assert actions[-2:] == ["help", "exit"]
     lines = menu.format_menu_lines(menu.menu_items("easy", features=[]))
     assert not any("supaya agent" in line for line in lines)
-    answers = iter(["0"])
+    # Help berhalaman supaya atasnya tidak terpotong viewport:
+    # Enter ke halaman berikut sampai habis, lalu kembali.
+    answers = iter(["", "", "", "0"])
     assert menu.do_help(input_fn=lambda _p: next(answers)) == 0
     out = capsys.readouterr().out
     assert "Penjelasan menu Avelo" in out
@@ -474,7 +481,7 @@ def test_help_menu_clean_and_documented(capsys, monkeypatch):
 
 
 def test_account_colors_and_pro_label_hides_when_active():
-    assert menu.account_label({"tier": "free"}) == "Free"
+    assert menu.account_label({"tier": "free"}) == "Free Plan"
     # Tanpa tty warna polos; cek warna lewat color_text langsung.
     assert "192;132;252" in menu.agentctl.color_text(
         "Pro", menu.PRO_COLOR, env={}, is_tty=True)
@@ -541,7 +548,7 @@ def test_pairing_key_asks_replace_or_cancel(capsys, monkeypatch):
     outcomes = iter(["key", "used"])
     monkeypatch.setattr(menu, "pairing_countdown",
                         lambda: next(outcomes))
-    answers = iter(["4", "y"])
+    answers = iter(["4", "y", "1", "y"])
     menu.do_pairing(input_fn=lambda _p: next(answers))
     assert calls == ["pair", "pair"]  # ganti pairing baru
     # N membatalkan pairing, kode lama dicabut.
@@ -549,7 +556,7 @@ def test_pairing_key_asks_replace_or_cancel(capsys, monkeypatch):
     monkeypatch.setattr(menu, "pairing_countdown", lambda: "key")
     monkeypatch.setattr(menu.agentctl, "cancel_pairing",
                         lambda: calls.append("cancel") or True)
-    answers = iter(["4", ""])
+    answers = iter(["4", "y", "1", ""])
     menu.do_pairing(input_fn=lambda _p: next(answers))
     assert calls == ["pair", "cancel"]
     assert "Pairing dibatalkan" in capsys.readouterr().out
@@ -589,9 +596,9 @@ def test_start_bat_no_manual_enter_and_splash():
 def test_help_layout_grouped_two_columns(capsys, monkeypatch):
     for lang, groups, prompt in (
             ("en", ("Basics", "Permissions and Playbooks",
-                    "Account and More", "Notes"), "Choose 0: "),
+                    "Account and More", "Notes"), "Enter next page / 0 back: "),
             ("id", ("Dasar", "Izin dan Playbook",
-                    "Akun dan Lainnya", "Catatan"), "Pilih 0: ")):
+                    "Akun dan Lainnya", "Catatan"), "Enter halaman berikutnya / 0 kembali: ")):
         monkeypatch.setenv("AVELO_LANGUAGE", lang)
         lines = menu.help_lines([], width=88)
         text = "\n".join(lines)

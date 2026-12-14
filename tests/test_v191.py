@@ -99,12 +99,19 @@ def test_always_allow_session(tmp_path):
     assert result["auto_approved"] is True
     assert result["grant"]["scope"] == "session"
     # Role lain tetap minta approval.
-    task2 = store.create_task("Restart owner", agent="Lain")
+    task2 = store.create_task("Restart viewer", agent="Lain")
     other = store.request_approval(
         task2["id"],
         {"type": "services.control", "command": "restart service WazuhSvc"},
-        requested_by="Lain", role="owner", return_token=True)
+        requested_by="Lain", role="viewer", return_token=True)
     assert other["approval_required"] is True
+    # Full Access jalan tanpa approval.
+    task3 = store.create_task("Restart owner", agent="Owner")
+    full = store.request_approval(
+        task3["id"],
+        {"type": "services.control", "command": "restart service WazuhSvc"},
+        requested_by="Owner", role="owner", return_token=True)
+    assert full["approval_required"] is False
     permissions.clear_session_grants()
     _, result2 = yellow(store, "Restart ketiga")
     assert result2["approval_required"] is True
@@ -238,7 +245,7 @@ def pair_role(client, master, role, name, scopes=None):
 
 def test_api_rbac_roles_and_settings(tmp_path, monkeypatch):
     agent = load_agent(tmp_path, monkeypatch)
-    assert agent.VERSION == "1.9.4"
+    assert agent.VERSION == "1.9.5"
     monkeypatch.setattr(
         agent, "capture_jpeg_region",
         lambda quality=70, region=None: (b"\xff\xd8fake", {

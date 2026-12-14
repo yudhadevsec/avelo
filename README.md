@@ -10,7 +10,7 @@ Avelo lets an approved agent control a Windows laptop over Tailscale:
 screenshot, mouse, keyboard, shell, files, and a task queue in one agent.
 No installer. No separate GUI. Python is bundled in the release package.
 
-Version 1.9.4. Previously named Agent Remote Controller.
+Version 1.9.5. Previously named Agent Remote Controller.
 
 ## Works with your agent
 
@@ -191,6 +191,11 @@ Access Level is chosen at pairing. It decides who may do what.
 Older pairings without a role keep Control with full scope,
 so existing connections do not break.
 
+Warning: Full Access runs without approval, including risky
+actions and permission settings. Give it only to an agent you
+fully trust. Revoke it with Rotate Token or Stop. Choosing
+Full Access at pairing shows this warning and asks [y/N].
+
 ## Permission Type
 
 Permission Type decides when Avelo asks first.
@@ -213,6 +218,9 @@ Permission Requests menu:
 - Deny
 
 In Strict, the two Always allow choices are unavailable.
+Warning: Always allow skips approval for this kind of action
+next time. The permanent choice also survives restarts.
+Revoke it in Permission Settings.
 Temporary permission lasts only while Avelo runs.
 Permanent permission is stored locally until revoked in
 Permission Settings. No one can approve their own request.
@@ -370,6 +378,7 @@ View and can be clicked when it is the only candidate.
 
 Advanced Mode, Owner Dashboard, opens a local page from the agent
 at `http://127.0.0.1:8765/dashboard`. It shows status, version,
+a multi laptop summary with this laptop and connected clients,
 the active session, the connected team, active tasks, and
 permission requests. Approve or deny needs the owner token typed
 into the form, plus the PIN when one is set. The page only works
@@ -433,7 +442,7 @@ Detail: [SECURITY.md](SECURITY.md).
 - [CHANGELOG.md](CHANGELOG.md): changes per version
 - [SECURITY.md](SECURITY.md): token and access rules
 - [BUILD-RUNTIME.md](BUILD-RUNTIME.md): release package
-- [RELEASE-NOTES-v1.9.4.md](RELEASE-NOTES-v1.9.4.md): this release
+- [RELEASE-NOTES-v1.9.5.md](RELEASE-NOTES-v1.9.5.md): this release
 - [Playbook/README.md](Playbook/README.md): on demand playbooks
 - [LICENSE](LICENSE): Apache License 2.0
 
@@ -441,3 +450,21 @@ Detail: [SECURITY.md](SECURITY.md).
 
 Apache License 2.0. Copyright 2026 Yudha Pratama.
 See [LICENSE](LICENSE).
+
+## v1.9.5
+
+Doctor, Emergency Stop with Ctrl+Alt+Shift+E, Set-of-Mark,
+wait_text, batch verifier, background jobs, native approval,
+allowlist, prompt injection guard, local MCP Doctor and
+marks tools, and a server decided Pro Trial client.
+Team keeps one key per member, shared team playbooks, and
+the multi laptop dashboard. Clean menu, English and
+Indonesia, bright purple star PRO and bright orange star
+TEAM labels that disappear once active.
+
+## v1.9.5
+
+Free Plan, Pro Plan, Team Plan. Pairing One Session or
+Permanent. Compact token-saving responses, dark customizable
+dashboard, audit export MD/CSV/PDF, Terms menu, local
+profiles, update check every 5 minutes by hash prefix.

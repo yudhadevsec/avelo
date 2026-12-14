@@ -1,9 +1,11 @@
-"""Bangun paket zip Avelo yang bersih dan ringan.
+"""Bangun paket zip Avelo yang rapi dan ringan.
 
-Isi paket: menu, agent, modul, assets, dokumen, tests, workflow,
-runtime Python Windows, dan snapshot Playbook/catalog.json saja.
-Isi folder Playbook per aplikasi tidak masuk paket. Playbook
-diunduh on-demand per tugas dan dicache lokal.
+Isi zip hanya folder inti yang terlihat pengguna:
+Start.bat, README, LICENSE di root, lalu app/, docs/,
+assets/, dan runtime/. Kode Python tinggal di app/, bukan
+berserakan di root. Tests, script build, benchmark, dan
+catatan internal tidak masuk paket. Playbook per aplikasi
+diunduh on-demand dan dicache lokal.
 
 Token, config, state, log, cache, dan file lokal pemilik tidak
 pernah masuk paket. Script gagal bila file terlarang terdeteksi.
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import zipfile
 from pathlib import Path
@@ -27,18 +30,31 @@ FORBIDDEN_NAMES = {
     "clients.json", "tasks.json", "permissions.json",
     "device-rules.json", "language.txt", "menu-mode.txt",
     "update-cache.json", "license.json", "license-salt.txt", "playbook-candidates.json",
-    "learned-playbooks.json", "navigation-map.json",
+    "learned-playbooks.json", "navigation-map.json", "emergency-stop.json",
     "agent.log", "audit.jsonl", "sessions.jsonl", "startup.log",
+    "avelo.log", "profiles.json", "build-hash.txt",
     ".env",
 }
 FORBIDDEN_DIRS = {
     "dist", "playbooks-cache", "updates", "__pycache__", ".git",
-    ".pytest_cache",
+    ".pytest_cache", "tests", "scripts", ".github",
 }
+ROOT_FILES = {"Start.bat", "menu.ps1", "README.md", "README.id.md",
+              "LICENSE"}
+DOC_FILES = {"CHANGELOG.md", "SECURITY.md", "ROADMAP.md",
+             "BUILD-RUNTIME.md", "RELEASE-NOTES-v1.9.5.md"}
+ASSET_FILES = {"avelo-icon.png", "avelo-logo.png", "avelo-banner.png",
+               # GIF logo Avelo untuk splash dan menu, dipertahankan
+               # walau menambah ukuran paket.
+               "avelo-planet-animated.gif",
+               "avelo-planet-frames.json.gz",
+               # Logo Avelo kecil untuk popup status agent.
+               # Logo agent dinamis menyusul di versi 2.0.
+               "avelo-popup.png"}
 FORBIDDEN_SUFFIXES = (".pid", ".log", ".jsonl", ".tmp", ".part", ".pyc")
 # Laporan internal dan screenshot benchmark lokal bukan isi paket.
 FORBIDDEN_ROOT_PREFIXES = ("LAPORAN-", "benchmark-",
-                           "PROMPT-", "UJI-")
+                           "PROMPT-", "UJI-", "BLUEPRINT-")
 
 
 def version_from_agent(root: Path = ROOT) -> str:
@@ -66,6 +82,16 @@ def collect_files(root: Path = ROOT) -> list[Path]:
         # README dan contoh bawaan yang ikut.
         if parts[0] == "custom-playbooks" and relative.name not in (
                 "README.md", "example-notepad.yaml"):
+            continue
+        # Playbook tim pengguna tidak masuk paket, hanya README.
+        if parts[0] == "team-playbooks" and relative.name != "README.md":
+            continue
+        if relative.name.startswith("audit-report."):
+            continue
+        if len(parts) == 1 and relative.name.startswith(
+                "RELEASE-NOTES-") and relative.name not in DOC_FILES:
+            continue
+        if parts[0] == "assets" and relative.name not in ASSET_FILES:
             continue
         if relative.name in FORBIDDEN_NAMES and len(parts) == 1:
             continue
@@ -95,20 +121,44 @@ def check_clean(files: list[Path], root: Path = ROOT) -> list[str]:
     return problems
 
 
+def zip_name(relative: Path) -> str:
+    """Path rapi di dalam zip untuk satu file sumber."""
+    parts = relative.parts
+    if len(parts) == 1:
+        if relative.name in ROOT_FILES:
+            return relative.name
+        if relative.name in DOC_FILES:
+            return "docs/" + relative.name
+        return "app/" + relative.name
+    if parts[0] in ("Playbook", "custom-playbooks", "team-playbooks"):
+        return "app/" + relative.as_posix()
+    return relative.as_posix()
+
+
 def build(version: str, out_dir: Path, root: Path = ROOT) -> dict:
     files = collect_files(root)
     problems = check_clean(files, root)
     if problems:
         raise SystemExit(
             "Paket ditolak, file terlarang ikut: " + ", ".join(problems))
-    names = {path.relative_to(root).as_posix() for path in files}
-    required = {"Start.bat", "menu.py", "agent.py", "agentctl.py",
-                "update_checker.py", "playbooks.py", "navigation.py",
-                "verify.py", "dashboard.py", "license_client.py",
-                "Playbook/catalog.json", "Playbook/playbook.schema.json",
-                "custom-playbooks/example-notepad.yaml",
+    names = {zip_name(path.relative_to(root)) for path in files}
+    required = {"Start.bat", "menu.ps1", "README.md", "LICENSE",
+                "app/menu.py", "app/agent.py", "app/agentctl.py",
+                "app/avelo_core.py", "app/update_checker.py",
+                "app/playbooks.py", "app/navigation.py",
+                "app/verify.py", "app/dashboard.py",
+                "app/license_client.py",
+                "app/Playbook/catalog.json",
+                "app/Playbook/playbook.schema.json",
+                "app/custom-playbooks/example-notepad.yaml",
+                "app/team-playbooks/README.md", "app/audit_report.py",
+                "app/safety.py",
                 "docs/CUSTOM-PLAYBOOKS.md",
-                "docs/CUSTOM-PLAYBOOKS.id.md", "docs/LICENSE.md", "docs/LICENSE.id.md",
+                "docs/CUSTOM-PLAYBOOKS.id.md", "docs/LICENSE.md",
+                "docs/LICENSE.id.md", "docs/PLATFORMS.md",
+                "assets/avelo-planet-animated.gif",
+                "assets/avelo-planet-frames.json.gz",
+                "assets/avelo-popup.png",
                 "runtime/python.exe"}
     missing = sorted(required - names)
     if missing:
@@ -119,11 +169,22 @@ def build(version: str, out_dir: Path, root: Path = ROOT) -> dict:
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED,
                          compresslevel=9) as archive:
         for path in files:
-            archive.write(path, path.relative_to(root).as_posix())
+            archive.write(path, zip_name(path.relative_to(root)))
+        # Manifest integritas berkas inti: deteksi perubahan lokal.
+        manifest = {}
+        for name in ("agent.py", "menu.py", "agentctl.py",
+                     "license_client.py", "avelo_core.py",
+                     "update_checker.py", "dashboard.py", "safety.py"):
+            source = root / name
+            if source.exists():
+                manifest[name] = hashlib.sha256(
+                    source.read_bytes()).hexdigest()
+        archive.writestr("app/integrity.json",
+                         json.dumps(manifest, indent=2) + "\n")
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     return {"path": str(target), "version": version,
             "size": target.stat().st_size, "sha256": digest,
-            "files": len(files)}
+            "files": len(files) + 1}
 
 
 def main(argv=None) -> int:

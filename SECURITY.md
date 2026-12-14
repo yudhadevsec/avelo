@@ -130,6 +130,16 @@ and the audit log still records actions.
   Permission Requests menu.
   Temporary permission lasts only while the agent runs.
   Permanent permission is stored until revoked in Permission Settings.
+- Full Access (`owner`) runs without approval in every
+  Permission Type, including risky actions and permission
+  settings. Give it only to a fully trusted agent. Choosing
+  it at pairing shows a risk warning and asks [y/N]. Help
+  and License carry the same warning. Revoke with Rotate
+  Token or Stop.
+- Always allow skips approval for that role and action type
+  next time, and the permanent choice survives restarts.
+  The Permission Requests menu, dashboard, Help, and License
+  warn about this. Revoke it in Permission Settings.
 - Changing the Permission Type and revoking permissions only works
   from this laptop or the local menu, not from a remote client.
 - Emergency stop disables one client token and its session.
@@ -207,3 +217,52 @@ These files hold local state. Never commit or share them:
 If you find a security problem, tell the laptop owner directly.
 Do not publish a token, a pairing code, or a log to prove it.
 Rotate the token first if one may have leaked.
+
+## Emergency Stop, Allowlist, Injection Guard
+
+Emergency stop refuses remote control with 423 until the
+owner clears it on the laptop. Menu, CLI, API, and the
+Windows hotkey Ctrl+Alt+Shift+E trigger it. Clearing is
+loopback owner only.
+
+Optional allowlist in config.json: allowed_apps,
+allowed_commands, allowed_domains, allowed_tools. Empty
+means not set yet, Doctor shows the count. File transfer
+stays inside allowed_roots.
+
+Screen and web content is data, not instructions. OCR and
+Set-of-Mark results carry an untrusted_content label, and
+POST /guard/scan flags text that tries to direct the agent.
+
+## Licence, Trial, and Clock
+
+Pro and Team are decided by the licence server. The client only
+verifies the signed EdDSA token, its expiry, tier, and device
+hash. Editing local files does not create a paid tier, because
+features come from the signed claims. Moving the laptop clock
+back more than five minutes from the last server time drops the
+client to Free until online validation succeeds again. Trials
+are granted by the server per device and email hash; the client
+has no local trial timer or grant.
+
+Honest limit: someone who controls the laptop and the code can
+patch any local check. Server licensing makes that detectable
+and revocable, and patched builds do not receive official
+updates, playbooks, or support. The package carries
+`app/integrity.json` with SHA256 of core files so local changes
+are visible. That is detection, not tamper proofing.
+
+## SSDLC
+
+- Secrets never enter the repo, zip, logs, or audit reports.
+  The build refuses token, config, licence, log, and benchmark
+  files, and CI runs the full test suite on every tag.
+- Updates come only from GitHub Releases, verified by SHA256
+  digest before install. The first seven hash characters are
+  compared so a rebuilt same-version release is still offered.
+- Logs are one line per event in `avelo.log` with rotation,
+  plus `audit.jsonl` for machine reading. Secret values are
+  redacted before writing.
+- Pairing codes are one time and short lived. One Session
+  tokens end with the session; Permanent tokens last until
+  revoked. Full Access and Always Allow carry risk warnings.

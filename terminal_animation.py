@@ -1,9 +1,12 @@
 """Animasi planet Avelo di terminal dari GIF logo.
 
-Frame GIF dirender sebagai karakter blok ANSI true color.
-Ukuran seperti dulu: intro sampai 96 kolom dan panel menu
-40 kolom. Render tetap tajam dari GIF 1152x648 dengan LANCZOS
-dan sharpening. Latar hitam GIF dibuat transparan, jadi logo
+Frame GIF dirender sebagai blok setengah ANSI true color
+yang aman di font konsol Windows (spasi, blok atas, blok
+bawah, blok penuh). Karakter kuadran tidak dipakai: di
+Windows asli karakter itu tampil sebagai kotak tanya.
+Intro sampai 96 kolom dan panel menu 52 kolom. Render
+tetap tajam dari GIF
+1152x648 dengan LANCZOS dan sharpening. Latar hitam GIF dibuat transparan, jadi logo
 menyesuaikan warna terminal dan tidak tampil sebagai kotak hitam.
 Bila terminal tidak cukup lebar, skala otomatis turun.
 Panel planet statis tampil di header menu dan dirender sekali
@@ -18,19 +21,28 @@ import sys
 import time
 from pathlib import Path
 
-GIF_PATH = Path(__file__).resolve().parent / "assets" / "avelo-planet-animated.gif"
+def _asset_path(name):
+    here = Path(__file__).resolve().parent
+    for base in (here, here.parent):
+        candidate = base / "assets" / name
+        if candidate.exists():
+            return candidate
+    return here / "assets" / name
+
+
+GIF_PATH = _asset_path("avelo-planet-animated.gif")
 # Frame 96 kolom dirender di depan saat build, seperti animasi
 # terminal klasik, supaya intro langsung jalan tanpa render 1 detik.
-FRAMES_PATH = Path(__file__).resolve().parent / "assets" / "avelo-planet-frames.json.gz"
+FRAMES_PATH = _asset_path("avelo-planet-frames.json.gz")
 # Ukuran lama yang diminta: intro sedang, panel menu kecil.
 MAX_COLUMNS = 96
-PANEL_COLUMNS = 40
+PANEL_COLUMNS = 52
 # Kotak logo di dalam GIF 1152x648. Crop tetap untuk semua frame
 # supaya animasi tidak meloncat dan ruang hitam kosong hilang.
-LOGO_CROP = (100, 160, 1060, 480)
+LOGO_CROP = (105, 155, 1055, 475)
 ASPECT = (LOGO_CROP[3] - LOGO_CROP[1]) / (LOGO_CROP[2] - LOGO_CROP[0])
 # Piksel di bawah ambang ini dianggap latar transparan.
-TRANSPARENT_MAX = 18
+TRANSPARENT_MAX = 38
 _frame_cache = {}
 _panel_cache = None
 FRAME_SECONDS = 2.5 / 48  # splash 2,5 detik, lalu menu sendiri
@@ -68,24 +80,69 @@ def fit_columns(requested, terminal_columns=None, terminal_rows=None):
     return columns
 
 
-# LUT kuantisasi warna langkah 8, diterapkan Pillow per kanal.
-# Jauh lebih cepat dari loop Python per sel.
-_QUANTIZE_LUT = [min(255, round(value / 8) * 8) for value in range(256)] * 3
+# Palet piksel rapi: angkat bayangan planet yang nyaris hitam
+# (gamma), lalu kuantisasi langkah 16. Hasilnya replikasi logo
+# yang bersih, bukan noise glow acak.
+_GAMMA_LUT = [round(255 * (value / 255) ** 0.62)
+              for value in range(256)] * 3
+_QUANTIZE_LUT = [min(255, round(value / 16) * 16)
+                 for value in range(256)] * 3
 
 
 def _is_transparent(pixel):
     return max(pixel) <= TRANSPARENT_MAX
 
 
-def frame_to_ansi(frame, columns=MAX_COLUMNS, terminal_columns=None):
-    """Satu frame PIL menjadi baris ANSI rata kanan.
+# Hanya karakter blok yang ada di font konsol Windows umum.
+SAFE_BLOCK_CHARS = frozenset(" \u2580\u2584\u2588")
+_UNSAFE_QUADRANTS = frozenset(
+    "\u2598\u259d\u2596\u258c\u259e\u259b\u2597\u259a"
+    "\u2590\u259c\u2599\u259f")
 
-    Latar hitam GIF transparan: sel latar menjadi spasi dengan
-    warna latar bawaan terminal, bukan blok hitam. Sel campuran
-    memakai blok atas atau bawah supaya tepi logo tetap halus.
-    LANCZOS plus sharpening menjaga ketajaman pada ukuran kecil.
-    Escape warna hanya dikirim saat warna berubah dari sel
-    sebelumnya, jadi output jauh lebih kecil dari escape per sel.
+
+def _avg_color(pixels):
+    count = len(pixels)
+    return tuple(round(sum(p[i] for p in pixels) / count)
+                 for i in range(3))
+
+
+def _cell_colors(top, bottom):
+    """Blok setengah aman: atas/bawah, dua warna per sel.
+
+    Mengembalikan (karakter, kunci warna) dengan kunci None
+    untuk spasi, ("fg", warna), atau ("fg_bg", atas, bawah).
+    """
+    top_on = not _is_transparent(top)
+    bottom_on = not _is_transparent(bottom)
+    if not top_on and not bottom_on:
+        return " ", None
+    if top_on and not bottom_on:
+        return "\u2580", ("fg", top)
+    if bottom_on and not top_on:
+        return "\u2584", ("fg", bottom)
+    dist = sum((top[i] - bottom[i]) ** 2 for i in range(3))
+    if dist < 28 * 28:
+        return "\u2588", ("fg", _avg_color((top, bottom)))
+    return "\u2580", ("fg_bg", top, bottom)
+
+
+def _frames_safe(frames):
+    """Cache lama berkarakter kuadran ditolak, render ulang."""
+    try:
+        text = "".join(line for frame in frames for line in frame)
+    except Exception:
+        return False
+    return not any(ch in _UNSAFE_QUADRANTS for ch in text)
+
+
+def frame_to_ansi(frame, columns=MAX_COLUMNS, terminal_columns=None):
+    """Satu frame PIL menjadi baris ANSI blok setengah.
+
+    Hanya spasi, blok atas, blok bawah, dan blok penuh, jadi
+    aman di font konsol Windows dan tulisan Avelo terbaca.
+    Latar hitam GIF transparan. LANCZOS, kontras, dan
+    sharpening menjaga ketajaman pada ukuran kecil. Escape
+    warna hanya dikirim saat warna berubah dari sel sebelumnya.
     """
     columns = max(8, int(columns))
     from PIL import Image, ImageEnhance, ImageFilter
@@ -95,10 +152,16 @@ def frame_to_ansi(frame, columns=MAX_COLUMNS, terminal_columns=None):
     src_w, src_h = image.size
     rows = max(1, int(columns * src_h / src_w / 2))
     pixel_h = rows * 2
-    resized = image.resize((columns, pixel_h), Image.Resampling.LANCZOS)
-    resized = ImageEnhance.Contrast(resized).enhance(1.12)
-    resized = ImageEnhance.Color(resized).enhance(1.08)
-    resized = resized.filter(ImageFilter.UnsharpMask(radius=1.2, percent=140, threshold=1))
+    # BOX merata-ratakan area sumber: piksel stabil, tanpa
+    # ringing LANCZOS di tepi huruf.
+    # Gamma sebelum resize: bola planet gelap tidak hilang
+    # saat dirata-ratakan ke panel kecil.
+    resized = image.point(_GAMMA_LUT).resize(
+        (columns, pixel_h), Image.Resampling.BOX)
+    resized = ImageEnhance.Contrast(resized).enhance(1.08)
+    resized = ImageEnhance.Color(resized).enhance(1.10)
+    resized = resized.filter(
+        ImageFilter.UnsharpMask(radius=1.0, percent=140, threshold=2))
     resized = resized.point(_QUANTIZE_LUT)
     px = resized.load()
     pad = ""
@@ -109,29 +172,18 @@ def frame_to_ansi(frame, columns=MAX_COLUMNS, terminal_columns=None):
         pieces = [pad]
         last = None
         for x in range(columns):
-            top = px[x, y]
-            bottom = px[x, y + 1]
-            top_clear = _is_transparent(top)
-            bottom_clear = _is_transparent(bottom)
-            if top_clear and bottom_clear:
-                cell = (" ", None)
-            elif bottom_clear:
-                cell = ("\u2580", ("fg", top))
-            elif top_clear:
-                cell = ("\u2584", ("fg", bottom))
-            else:
-                cell = ("\u2580", ("fg_bg", top, bottom))
-            if cell[1] != last:
-                if cell[1] is None:
+            char, key = _cell_colors(px[x, y], px[x, y + 1])
+            if key != last:
+                if key is None:
                     pieces.append("\033[0m")
-                elif cell[1][0] == "fg":
-                    pieces.append("\033[49;38;2;%d;%d;%dm" % cell[1][1])
+                elif key[0] == "fg":
+                    pieces.append("\033[49;38;2;%d;%d;%dm" % key[1])
                 else:
                     pieces.append(
                         "\033[38;2;%d;%d;%dm\033[48;2;%d;%d;%dm"
-                        % (cell[1][1] + cell[1][2]))
-                last = cell[1]
-            pieces.append(cell[0])
+                        % (key[1] + key[2]))
+                last = key
+            pieces.append(char)
         lines.append("".join(pieces).rstrip() + "\033[0m")
     # Buang baris kosong di atas dan bawah, logo jadi ringkas.
     while lines and not lines[0].replace("\033[0m", "").strip():
@@ -158,6 +210,8 @@ def load_frames(path=None, columns=MAX_COLUMNS, terminal_columns=None):
             import json
             data = json.loads(gzip.decompress(FRAMES_PATH.read_bytes()))
             frames = data.get("intro") if isinstance(data, dict) else data
+            if not _frames_safe(frames):
+                frames = None
         except Exception:
             frames = None
     if frames is None:
@@ -193,7 +247,7 @@ def render_stats(columns=MAX_COLUMNS):
 
 
 def load_panel_frames(terminal_columns=None):
-    """Frame panel menu 40 kolom, dari cache build bila ada."""
+    """Frame panel menu 52 kolom, dari cache build bila ada."""
     key = ("panel", PANEL_COLUMNS, terminal_columns)
     if key in _frame_cache:
         return _frame_cache[key]
@@ -205,6 +259,8 @@ def load_panel_frames(terminal_columns=None):
             data = json.loads(gzip.decompress(FRAMES_PATH.read_bytes()))
             if isinstance(data, dict):
                 frames = data.get("panel")
+                if frames is not None and not _frames_safe(frames):
+                    frames = None
         except Exception:
             frames = None
     if frames is None:
@@ -266,7 +322,7 @@ def show_panel_animation(out=None, sleep=time.sleep, key_pressed=None,
 def panel_lines(columns=None, terminal_columns=None, terminal_rows=None):
     """Panel planet statis untuk header menu, dirender sekali.
 
-    Target 40 kolom seperti dulu. Bila terminal tidak
+    Target 52 kolom blok setengah aman. Bila terminal tidak
     cukup lebar, skala otomatis ke lebar terminal. Hasil di-cache
     per ukuran efektif, jadi menu berikutnya tidak render ulang.
     """

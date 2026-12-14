@@ -27,10 +27,16 @@ Pro menambah:
   izin.
 
 Team menambah Playbook Tim, untuk berbagi playbook kerja tim.
+Team memakai satu key per anggota, terikat ke laptop anggota
+itu. Bila server mengirim nama tim, nama anggota, seat, dan
+seat terpakai serta total, menu Lisensi menampilkannya.
+Playbook bersama ada di `team-playbooks/`, atau folder yang
+ditunjuk `AVELO_TEAM_PLAYBOOKS` bila tim berbagi satu folder.
 
-Menu Lisensi menampilkan tiap fitur aktif dengan penjelasannya,
-dan fitur Pro yang belum aktif dengan label bintang PRO ungu
-cerah. Label hilang setelah fitur aktif.
+Menu Lisensi menampilkan tiap fitur aktif dengan penjelasannya.
+Fitur Pro yang belum aktif berlabel bintang PRO ungu cerah,
+fitur Team berlabel bintang TEAM oranye cerah. Label hilang
+setelah fitur aktif.
 
 Trial tester adalah Pro 30 hari di satu laptop. Setelah trial,
 atau bila key dicabut, Avelo turun ke Free. Data dan pairing
@@ -80,3 +86,10 @@ agentctl license
 Menu Lisensi menampilkan tier, fitur, masa berlaku, tanggal
 offline, dan laptop terikat.
 Header menampilkan Account Free, Pro ungu cerah, atau Team oranye cerah. Menu Pro ditandai ★ PRO dan label hilang setelah aktif. Bila Free memilihnya, Avelo menampilkan pesan khusus Pro dan langkah berikutnya. Bila server mengirim nama pemilik, menu menyapa nama itu setelah aktivasi. Nama tetap lokal dan tidak ada di status lisensi API.
+
+Trial Pro: menu Lisensi pilihan 4, atau
+`agentctl license trial --email kamu@example.com`.
+Client mengirim email dan device hash ke `POST /v1/trial`.
+Server memutuskan satu trial per device dan email. Tidak
+ada timer lokal. Bila server belum menyediakan trial,
+client melaporkan `trial_unavailable` dengan jujur.

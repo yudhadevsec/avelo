@@ -241,16 +241,25 @@ def list_playbooks(catalog: Optional[dict] = None,
                    cache_dir: Optional[Path] = None,
                    custom_dir: Optional[Path] = None,
                    include_custom: bool = True,
+                   include_team: bool = False,
+                   team_dir: Optional[Path] = None,
                    **kwargs) -> list[dict]:
-    """Custom lokal dulu, lalu katalog inti.
+    """Custom lokal dulu, lalu playbook tim, lalu katalog inti.
 
     Tidak mengunduh playbook apa pun. Bila katalog diberikan
-    eksplisit, daftar hanya dari katalog itu.
+    eksplisit, daftar hanya dari katalog itu. Playbook tim
+    hanya tampil bila include_team, yaitu tier Team aktif.
     """
     result = []
     custom_ids = set()
     if include_custom and catalog is None:
         for entry in list_custom_playbooks(custom_dir):
+            result.append(entry)
+            custom_ids.add(_slug(entry.get("id")))
+    if include_team and catalog is None:
+        for entry in list_team_playbooks(team_dir):
+            if _slug(entry.get("id")) in custom_ids:
+                continue
             result.append(entry)
             custom_ids.add(_slug(entry.get("id")))
     for entry in catalog_entries(catalog, **kwargs):
@@ -305,11 +314,14 @@ def _score_entry(entry: dict, task_text: str) -> int:
 def select_playbooks(task_text: str, catalog: Optional[dict] = None,
                      custom_dir: Optional[Path] = None,
                      include_custom: bool = True,
+                     include_team: bool = False,
+                     team_dir: Optional[Path] = None,
                      **kwargs) -> list[dict]:
     """Playbook yang cocok untuk tugas, skor tertinggi dulu.
 
-    Custom lokal pengguna menang atas playbook inti dengan id
-    sama, karena tuning pengguna memang untuk mengalahkannya.
+    Custom lokal pengguna menang atas playbook tim dan inti
+    dengan id sama, karena tuning pengguna memang untuk
+    mengalahkannya. Playbook tim menang atas katalog inti.
     """
     scored = []
     custom_ids = set()
@@ -322,6 +334,18 @@ def select_playbooks(task_text: str, catalog: Optional[dict] = None,
             if score > 0:
                 item = dict(entry)
                 item["score"] = score + 1000
+                scored.append(item)
+    if include_team and catalog is None:
+        for entry in list_team_playbooks(team_dir):
+            if not entry.get("valid"):
+                continue
+            if _slug(entry.get("id")) in custom_ids:
+                continue
+            custom_ids.add(_slug(entry.get("id")))
+            score = _score_entry(entry, task_text)
+            if score > 0:
+                item = dict(entry)
+                item["score"] = score + 500
                 scored.append(item)
     for entry in catalog_entries(catalog, **kwargs):
         if _slug(entry.get("id")) in custom_ids:
@@ -373,7 +397,8 @@ def ensure_playbook(query: str, catalog: Optional[dict] = None,
                     cache_dir: Optional[Path] = None,
                     fetcher: Optional[Callable] = None,
                     allow_network: bool = True,
-                    include_custom: bool = True, **kwargs) -> dict:
+                    include_custom: bool = True,
+                    include_team: bool = False, **kwargs) -> dict:
     """Pastikan satu playbook tersedia, unduh bila belum cache.
 
     query boleh id, nama aplikasi, atau teks tugas. Hanya
@@ -389,6 +414,15 @@ def ensure_playbook(query: str, catalog: Optional[dict] = None,
                     "version": custom.get("version"),
                     "sha256": custom.get("sha256"),
                     "cache_path": custom.get("path")}
+    if include_team and catalog is None:
+        team = _team_entry_for(query, kwargs.get("team_dir"))
+        if team is not None:
+            book = team["playbook"]
+            return {"ok": True, "playbook": book, "entry": team,
+                    "source": "team",
+                    "version": team.get("version"),
+                    "sha256": team.get("sha256"),
+                    "cache_path": team.get("path")}
     catalog = catalog or load_catalog(
         cache_dir=cache_dir, fetcher=fetcher,
         allow_network=allow_network, **kwargs)
@@ -972,3 +1006,113 @@ def _custom_entry_for(query: str, directory=None) -> Optional[dict]:
         return None
     scored.sort(key=lambda item: -item[0])
     return scored[0][1]
+
+
+# --- Playbook tim bersama, folder lokal yang dibagikan tim ---
+
+TEAM_DIR = Path(os.environ.get(
+    "AVELO_TEAM_PLAYBOOKS", BASE_DIR / "team-playbooks"))
+
+
+def team_playbook_dir(path: Optional[Path] = None) -> Path:
+    """Folder playbook tim. Arahkan AVELO_TEAM_PLAYBOOKS ke
+    folder bersama tim, misalnya folder sinkron atau share
+    internal, supaya anggota lain melihat playbook yang sama."""
+    return Path(path or os.environ.get("AVELO_TEAM_PLAYBOOKS")
+                or TEAM_DIR)
+
+
+def list_team_playbooks(directory=None) -> list[dict]:
+    """Playbook di folder tim. File rusak dilaporkan, tidak dipakai."""
+    directory = team_playbook_dir(directory)
+    result = []
+    if not directory.is_dir():
+        return result
+    for path in sorted(directory.iterdir()):
+        if not path.is_file() or \
+                path.suffix.lower() not in CUSTOM_EXTENSIONS:
+            continue
+        checked = validate_playbook_file(path)
+        if checked["ok"]:
+            book = checked["playbook"]
+            book["source"] = "team"
+            result.append({
+                "id": book.get("id"), "name": book.get("name"),
+                "version": book.get("version") or "1.0.0",
+                "app": book.get("app") or book.get("name"),
+                "aliases": book.get("aliases") or [],
+                "keywords": book.get("keywords") or [],
+                "folder": directory.name, "path": str(path),
+                "sha256": book.get("sha256"), "size": book.get("size"),
+                "cached": True, "source": "team", "valid": True,
+                "problems": [], "playbook": book,
+            })
+        else:
+            result.append({
+                "id": _slug(path.stem), "name": path.name,
+                "version": "", "app": "", "aliases": [],
+                "keywords": [], "folder": directory.name,
+                "path": str(path), "cached": True,
+                "source": "team", "valid": False,
+                "problems": checked["problems"],
+            })
+    return result
+
+
+def _team_entry_for(query: str, directory=None) -> Optional[dict]:
+    entries = [entry for entry in list_team_playbooks(directory)
+               if entry.get("valid")]
+    if not entries:
+        return None
+    wanted = _slug(query)
+    for entry in entries:
+        names = [entry.get("id"), entry.get("name"), entry.get("app")]
+        names += list(entry.get("aliases") or [])
+        if wanted in {_slug(name) for name in names}:
+            return entry
+    scored = []
+    for entry in entries:
+        score = _score_entry(entry, query)
+        if score > 0:
+            scored.append((score, entry))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: -item[0])
+    return scored[0][1]
+
+
+def share_playbook(source, team_dir=None, custom_dir=None,
+                   overwrite: bool = False) -> dict:
+    """Bagikan custom playbook ke folder tim bersama.
+
+    source boleh path file atau id custom playbook lokal.
+    File divalidasi dulu, termasuk penolakan field rahasia,
+    jadi yang dibagikan ke tim selalu playbook yang aman.
+    Menimpa file tim lama hanya dengan overwrite eksplisit.
+    """
+    source_path = Path(source)
+    if not source_path.is_file():
+        entry = _custom_entry_for(str(source), custom_dir)
+        if entry is None:
+            raise PlaybookError(
+                "Custom playbook tidak ditemukan: %s" % source)
+        source_path = Path(entry["path"])
+    book = load_playbook_file(source_path)
+    directory = team_playbook_dir(team_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    suffix = source_path.suffix.lower()
+    target = directory / ("%s%s" % (_slug(book.get("id")), suffix))
+    if target.exists() and not overwrite \
+            and target.resolve() != source_path.resolve():
+        raise PlaybookError(
+            "Playbook %s sudah ada di folder tim. "
+            "Pakai overwrite untuk menggantinya." % book.get("id"))
+    if source_path.resolve() != target.resolve():
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_bytes(source_path.read_bytes())
+        tmp.replace(target)
+    shared = load_playbook_file(target)
+    shared["source"] = "team"
+    return {"ok": True, "playbook": shared, "path": str(target),
+            "source": "team", "version": shared.get("version"),
+            "sha256": shared.get("sha256")}

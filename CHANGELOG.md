@@ -1,5 +1,123 @@
 # Changelog
 
+## 1.9.5
+
+Team and Pro features. Check for Updates from v1.9.4 offers
+this version.
+
+- Agent status is a small box popup at the top center, not
+  a notch: small Avelo logo on the left (dynamic agent
+  logos come in 2.0), agent name and a short live activity
+  line that follows what the agent is doing in real time
+  (clicking, typing, screenshot, command, or a short note
+  the agent sends), and a row of loading squares filling
+  one by one. It appears with a short slide and fade,
+  shows a check with green squares when done, then closes
+  itself. It can be dragged; near the top it snaps back to
+  the center, and the place is remembered in the profile.
+  It can be turned off in the profile.
+- The main menu is grouped under categories (Main,
+  Permissions and Work, Account and System, More in
+  Advanced Mode) so items 1-23 are easy to manage. Choice
+  numbers are unchanged and the redraw still fits one
+  screen.
+- The Avelo planet GIF ships in the package again and is
+  used for the splash and the menu logo, not ASCII fallback.
+- Menu sessions redraw in place instead of printing longer
+  and longer down the screen. Long output that needs reading
+  (logs, audit) still shows in full and waits for Enter.
+  AVELO_NO_REDRAW=1 restores scrollback printing.
+- Help and Doctor are paged by whole entries, so warnings
+  are never split across pages and the last page footer and
+  prompt say Enter or 0 to go back. Doctor shows its full
+  result as a submenu instead of a truncated summary.
+- Splash and menu logo render from the GIF as clean pixel
+  blocks using only characters that exist in Windows
+  console fonts (space, upper half, lower half, full block),
+  panel 52 columns, with a lifted planet shadow and a tidy
+  quantized palette. No question-mark boxes.
+- RAM is labelled by process: Doctor shows the menu process,
+  dashboard and API show the agent process. The numbers
+  differ because they are different processes.
+
+
+- Doctor: one readiness check in Advanced Mode,
+  `agentctl doctor`, and `GET /doctor`. Licence, OCR,
+  Tailscale, permissions, emergency stop, allowlist, and
+  local MCP in one place.
+- Emergency stop: Advanced Mode menu, `agentctl
+  emergency-stop`, `POST /emergency-stop`, and the Windows
+  hotkey Ctrl+Alt+Shift+E. Remote control is refused with
+  423 until the owner clears it on this laptop. Read status
+  stays available.
+- Emergency stop state now syncs between menu and agent
+  through the flag file, and the menu header shows a red
+  EMERGENCY STOP ACTIVE line while control is refused.
+- Doctor allowlist folder count uses the effective file
+  roots, matching the file_roots check.
+- File transfer stays inside allowed folders only, 50 MB
+  upload limit, audit, and upload returns SHA256.
+- Set-of-Mark: `POST /ui/marks` numbers visible UI
+  elements, batch `click_mark` picks a number instead of
+  guessing coordinates. Pro layered detection.
+- Wait: `wait_text` batch action plus the existing
+  `wait_ui` and screen wait. Batch steps can carry
+  `verify: {text_contains, keys}` and fail honestly.
+- Background jobs: `POST /jobs/batch`, `GET /jobs`,
+  `GET /jobs/{id}`, `POST /jobs/{id}/cancel`. Jobs keep
+  running after the chat closes while Avelo runs. Pro.
+- Approval can use a native Windows Yes/No dialog:
+  `agentctl approve ID --native`. No dialog means no
+  silent approval, the menu remains the fallback.
+- Allowlist: optional `allowed_apps`, `allowed_commands`,
+  `allowed_domains`, `allowed_tools` in config.json, and
+  `AVELO_ALLOWED_TOOLS` for MCP. Empty means not set yet.
+- Prompt injection guard: OCR and Set-of-Mark results
+  carry `untrusted_content`. Screen and web text is data,
+  not instructions. `POST /guard/scan` checks any text.
+- Local MCP adds `avelo_doctor`, `avelo_marks`,
+  `avelo_guard_scan`, and `avelo_job_batch`.
+- Pro Trial client: License menu option 4 and
+  `agentctl license trial --email`. The server decides,
+  one trial per device and email, no local timer. If the
+  server has no trial endpoint yet, the client says so
+  honestly with `trial_unavailable`.
+
+- Team one key per member, client ready: team name, member
+  name, seat, and seats used and total from the license
+  server show in the License menu and `agentctl license
+  status`, English and Indonesia. No fake seat is shown
+  when the server sends no team fields.
+- Shared team playbooks in `team-playbooks/`, or
+  `AVELO_TEAM_PLAYBOOKS` pointed at a shared folder. Share
+  from the Playbooks menu, `agentctl playbooks --share ID`,
+  or `POST /playbooks/team/share`. List with
+  `agentctl playbooks --team` or `GET /playbooks/team`.
+  Team playbooks join list, select, and ensure after custom
+  playbooks and before the core catalog. Free and Pro do
+  not see them. Label is ★ TEAM bright orange and
+  disappears once active.
+- Multi laptop dashboard summary: this laptop with version
+  and Account tier, connected clients, and a short
+  connected count, English and Indonesia.
+- Audit report in Advanced Mode, `agentctl audit-report`,
+  and `GET /audit/report`: Markdown summary of actions,
+  results, and agents. Secret values never enter it.
+- License menu Pro and Team locked features have separate
+  headings. Grouped star masking with automatic strips
+  stays as in v1.9.4.
+- Release workflow keeps LF line endings before checkout,
+  so the playbook catalog hash check passes on Windows.
+- Update installs preserve `team-playbooks/` too.
+- Full Access runs without approval in every Permission
+  Type. Choosing it at pairing shows a risk warning in
+  English and Indonesia and asks [y/N]. Help and License
+  show the same warning.
+- Always allow carries a risk warning in Permission
+  Requests, the dashboard, Help, and License: it skips
+  approval for that kind of action next time, and the
+  permanent choice survives restarts.
+
 ## 1.9.4
 
 ### Fixed after first release
@@ -422,3 +540,27 @@ approval, verifier, watchdog cleanup, and hidden shell windows.
 
 - First CLI version. Menu: Start, Status, Stop, Pairing, Logs,
   Rotate Token, Exit. The Python runtime is bundled in the zip.
+
+## v1.9.5 revision
+
+- Token/context optimization with compact and delta responses.
+- Free Plan, Pro Plan, Team Plan labels with bold colours.
+- Pairing One Session or Permanent until revoked.
+- One licence date format, tidy zip layout, dark customizable
+  dashboard table, audit export MD/CSV/PDF with logo.
+- RAM measurement, animated agent tracker popup with off switch,
+  agent name/provider/status view.
+- Update check every 5 minutes, first seven hash characters
+  compared against GitHub Releases.
+- Terms menu, local profiles, platform plan, clock rollback
+  protection, integrity manifest, rotating avelo.log.
+- Visual fixes from the Windows test: dashboard Plan colour
+  per tier (Free red, Pro purple, Team orange), no empty RAM
+  pill, honest laptop/agent count, provider/model/task merged
+  from the live session; Doctor RAM measured on Windows and
+  allowlist counts effective folders; Profile prompt covers
+  Back and shows friendly access names; pairing session type
+  can be cancelled and shows in the pairing box; Connected
+  Agents shows model, task, access, and session with Back;
+  warnings wrap to terminal width; Terms is one numbered
+  paragraph per point.

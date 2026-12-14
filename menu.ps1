@@ -2,7 +2,7 @@
 $ErrorActionPreference = "Continue"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Python = Join-Path $Root "runtime\python.exe"
-$Menu = Join-Path $Root "menu.py"
+$Menu = Join-Path $Root "app\menu.py"
 
 function Test-Admin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -24,7 +24,7 @@ if (-not (Test-Path $Python)) {
     exit 1
 }
 
-Set-Location $Root
+Set-Location (Join-Path $Root "app")
 # Unicode untuk logo dan tabel pairing di CMD Windows.
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $env:PYTHONIOENCODING = "utf-8"
