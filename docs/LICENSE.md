@@ -40,7 +40,12 @@ are not deleted.
 ## Activate
 
 Open the **License** menu in Easy Mode or Advanced Mode, choose
-**Enter licence key**, and paste the key. Or run:
+**Enter licence key**, and paste the key. The format is
+`AVELO-XXXX-XXXX-XXXX`. Paste or type it with or without strips,
+with spaces, in lower or upper case: strips appear automatically
+between groups, one star shows per character with a count like
+`(17/17)`, and the key itself is never shown. A wrong length is
+refused locally with the count entered, nothing is sent. Or run:
 
 ```text
 agentctl license activate

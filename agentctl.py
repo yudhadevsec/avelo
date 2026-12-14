@@ -1330,12 +1330,14 @@ def cmd_dashboard(args):
 
 def cmd_license(args):
     """Status, aktivasi, validasi, unbind lisensi. Key tidak dicetak."""
-    import getpass
     import license_client
     try:
         if args.action == "activate":
-            key = os.environ.get("AVELO_LICENSE_KEY", "") or \
-                getpass.getpass("Licence key: ")
+            key = os.environ.get("AVELO_LICENSE_KEY", "")
+            if not key:
+                print(i18n.t("license_key_hint"))
+                key = license_client.read_secret(
+                    i18n.t("license_key_q"))
             info = license_client.activate(key, version=VERSION)
         elif args.action == "validate":
             info = license_client.validate(version=VERSION)
@@ -1344,7 +1346,14 @@ def cmd_license(args):
         else:
             info = license_client.status()
     except license_client.LicenseError as exc:
-        print("Lisensi gagal:", exc.code)
+        print(i18n.t("license_failed") % exc.code)
+        actual = getattr(exc, "actual_length", None)
+        if exc.code == "invalid_format" and actual:
+            print(i18n.t("next_step") + ":",
+                  i18n.t("next_license_length") % actual)
+        elif exc.code == "invalid_format":
+            print(i18n.t("next_step") + ":",
+                  i18n.t("next_license_empty"))
         return 1
     import menu as menu_module
     if args.action == "status":

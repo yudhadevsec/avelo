@@ -39,7 +39,13 @@ tidak dihapus.
 ## Aktivasi
 
 Buka menu **Lisensi** di Easy Mode atau Advanced Mode, pilih
-**Masukkan licence key**, lalu tempel key. Atau jalankan:
+**Masukkan licence key**, lalu tempel key. Formatnya
+`AVELO-XXXX-XXXX-XXXX`. Tempel atau ketik dengan atau tanpa
+strip, ber-spasi, huruf kecil atau besar: strip muncul otomatis
+antar kelompok, satu bintang tampil per karakter dengan hitungan
+seperti `(17/17)`, dan isi key tidak pernah ditampilkan. Panjang
+yang salah ditolak lokal dengan hitungan yang masuk, tidak ada
+yang terkirim. Atau jalankan:
 
 ```text
 agentctl license activate

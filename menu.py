@@ -99,8 +99,11 @@ def greeting(info=None, now=None):
     return "%s, %s, %s" % (options[pick], name, t("greeting_ready"))
 
 
-def next_step(key):
-    print(t("next_step") + ":", t(key))
+def next_step(key, *args):
+    text = t(key)
+    if args:
+        text = text % args
+    print(t("next_step") + ":", text)
 
 
 def require_pro(feature):
@@ -1378,15 +1381,17 @@ def do_license(input_fn=None, stack=None, client=None):
                 return 0
             try:
                 if choice == "1":
+                    print(t("license_key_hint"))
                     if input_fn is input:
-                        import getpass
-                        key = getpass.getpass(t("license_key_q"))
+                        key = license_client.read_secret(
+                            t("license_key_q"))
                     else:
                         key = input_fn(t("license_key_q"))
                     result = run_with_loading(
                         t("loading_license"),
                         lambda: client.activate(
-                            key.strip(), version=agentctl.VERSION))
+                            license_client.normalize_key(key),
+                            version=agentctl.VERSION))
                     print(t("license_activated")
                           % result["tier"].capitalize())
                     greet = greeting(result)
@@ -1408,9 +1413,18 @@ def do_license(input_fn=None, stack=None, client=None):
                 else:
                     print(t("invalid"))
                     continue
+            except KeyboardInterrupt:
+                print(t("license_cancelled"))
+                continue
             except license_client.LicenseError as exc:
                 print(t("license_failed") % exc.code)
-                if exc.code in ("already_bound", "device_mismatch") \
+                if exc.code == "invalid_format":
+                    actual = getattr(exc, "actual_length", None)
+                    if actual:
+                        next_step("next_license_length", actual)
+                    else:
+                        next_step("next_license_empty")
+                elif exc.code in ("already_bound", "device_mismatch") \
                         or exc.status == 409:
                     next_step("next_license_bound")
                 elif exc.code in ("license_expired", "license_revoked") \

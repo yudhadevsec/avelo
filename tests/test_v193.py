@@ -320,6 +320,28 @@ def test_playbook_catalog_matches_folders():
         assert book["workflows"] and book["success_evidence"]
 
 
+def test_playbook_catalog_check_survives_windows_crlf(tmp_path):
+    # Checkout Windows dapat mengubah LF menjadi CRLF. Hash dan
+    # ukuran katalog harus tetap cocok dengan bentuk LF di repo.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "build_playbook_catalog",
+        ROOT / "scripts" / "build_playbook_catalog.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    source = ROOT / "Playbook" / "01-VMware" / "playbook.json"
+    folder = tmp_path / "01-VMware"
+    folder.mkdir()
+    (folder / "playbook.json").write_bytes(
+        source.read_bytes().replace(b"\n", b"\r\n"))
+    built = module.build_catalog(tmp_path)
+    expected = bundled_catalog()["playbooks"][0]
+    assert built["playbooks"][0]["sha256"] == expected["sha256"]
+    assert built["playbooks"][0]["size"] == expected["size"]
+    attributes = (ROOT / ".gitattributes").read_text()
+    assert "Playbook/**/*.json text eol=lf" in attributes
+
+
 def test_playbook_select_from_task():
     catalog = bundled_catalog()
     cases = {

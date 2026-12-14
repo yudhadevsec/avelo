@@ -157,7 +157,7 @@ def test_activate_validate_deactivate_flow(monkeypatch):
     opener = fake_opener([(200, payload), (200, payload),
                           (200, {"ok": True})])
     info = license_client.activate(
-        "KEY-TEST", version="1.9.4", opener=opener, dev_hash="devhash")
+        "AVELO-ABCD-1234-EFGH", version="1.9.4", opener=opener, dev_hash="devhash")
     assert info["tier"] == "pro"
     assert opener.calls[0][1].endswith("/v1/activate")
     assert opener.calls[0][2]["device_hash"] == "devhash"
@@ -179,7 +179,7 @@ def test_revoked_validate_downgrades_to_free(monkeypatch):
     opener = fake_opener([
         (200, payload),
         (403, {"error": "license_revoked"})])
-    license_client.activate("KEY-TEST", opener=opener,
+    license_client.activate("AVELO-ABCD-1234-EFGH", opener=opener,
                             dev_hash="devhash")
     info = license_client.validate(opener=opener, dev_hash="devhash")
     assert info["tier"] == "free"
@@ -191,7 +191,7 @@ def test_offline_until_then_free(monkeypatch):
     monkeypatch.setattr(license_client, "PUBLIC_KEY_B64", public_b64)
     now = time.time()
     license_client.save_store({
-        "license_key": "KEY-TEST", "token": token, "tier": "pro",
+        "license_key": "AVELO-ABCD-1234-EFGH", "token": token, "tier": "pro",
         "device_hash": "devhash", "offline_until": now + 100,
         "last_validated": now})
     assert license_client.status(now=now)["tier"] == "pro"
@@ -511,7 +511,7 @@ def test_owner_name_from_server_and_claims(monkeypatch):
                "expires_at": None,
                "offline_until": int(time.time()) + 3600}
     opener = fake_opener([(200, payload)])
-    info = license_client.activate("KEY-TEST", opener=opener,
+    info = license_client.activate("AVELO-ABCD-1234-EFGH", opener=opener,
                                    dev_hash="devhash")
     assert info["owner_name"] == "Yudha Pratama"
     # API status bawaan tidak menampilkan nama pemilik.
@@ -611,3 +611,110 @@ def test_help_layout_grouped_two_columns(capsys, monkeypatch):
         assert prompts == [prompt, prompt]
         out = capsys.readouterr().out
         assert "0-4" not in out
+
+
+def _last_drawn_line(out):
+    return out.getvalue().rsplit("\r", 1)[-1].replace("\x1b[K", "")
+
+
+def test_read_secret_ctrl_v_pastes_clipboard_masked():
+    # Regresi aktivasi manual gagal bad_request: getpass Windows
+    # membaca Ctrl+V sebagai satu karakter kontrol tanpa tempel.
+    keys = iter(["\x16", "\r"])
+    out = io.StringIO()
+    value = license_client.read_secret(
+        "Licence key: ", getwch_fn=lambda: next(keys),
+        clipboard_fn=lambda: "  avelo abcd 1234 efgh\n", out=out)
+    assert value == "AVELO-ABCD-1234-EFGH"
+    shown = out.getvalue()
+    assert "AVELO" not in shown and "abcd" not in shown
+    # Bintang per karakter, strip otomatis, hitungan tampil.
+    assert _last_drawn_line(out) == \
+        "Licence key: *****-****-****-**** (17/17)\n"
+
+
+def test_read_secret_typing_auto_strips_and_backspace_groups():
+    # Ketik tanpa strip, strip manual dan spasi diabaikan,
+    # huruf kecil jadi kapital. Backspace menyeberang kelompok
+    # tanpa strip yatim, lalu ketik ulang kelompoknya.
+    typed = list("avelo-abcd") + ["\x08"] * 4 + \
+        list(" wxyz1234efgh") + ["\x01", "\r"]
+    keys = iter(typed)
+    out = io.StringIO()
+    value = license_client.read_secret(
+        "Licence key: ", getwch_fn=lambda: next(keys),
+        clipboard_fn=lambda: "", out=out)
+    assert value == "AVELO-WXYZ-1234-EFGH"
+    assert _last_drawn_line(out) == \
+        "Licence key: *****-****-****-**** (17/17)\n"
+    # Di tengah jalan hitungan dan strip kelompok terlihat.
+    keys = iter(list("AVELOAB") + ["\r"])
+    out = io.StringIO()
+    license_client.read_secret(
+        "Licence key: ", getwch_fn=lambda: next(keys),
+        clipboard_fn=lambda: "", out=out)
+    assert _last_drawn_line(out) == \
+        "Licence key: *****-** (7/17)\n"
+
+
+def test_read_secret_typing_backspace_and_control_chars():
+    keys = iter(["A", "B", "\x16", "\x08", "Z", "\x01", "\r"])
+    out = io.StringIO()
+    value = license_client.read_secret(
+        "Licence key: ", getwch_fn=lambda: next(keys),
+        clipboard_fn=lambda: "", out=out)
+    assert value == "AZ"
+
+
+def test_normalize_key_pasted_mess():
+    canonical = "AVELO-ABCD-1234-EFGH"
+    for messy in (
+            "AVELO-ABCD-1234-EFGH", "aveloabcd1234efgh",
+            " avelo abcd 1234 efgh ", '"AVELO-ABCD1234-EFGH"',
+            "\x1b[200~avelo-abcd-1234-efgh\x1b[201~"):
+        assert license_client.normalize_key(messy) == canonical
+    assert license_client.normalize_key("\x16") == ""
+    assert license_client.masked_key(canonical) == \
+        "*****-****-****-****"
+
+
+def test_activate_empty_key_never_sent():
+    opener = fake_opener([])
+    for bad, actual in (("", 0), ("   ", 0), ("\x16", 0),
+                        ("ab", 2), ("AVELO-ABCD-1234", 13),
+                        ("AVELO-ABCD-1234-EFGH-IJKL", 21),
+                        ("XXXXX-ABCD-1234-EFGH", 17)):
+        with pytest.raises(license_client.LicenseError) as exc:
+            license_client.activate(bad, opener=opener,
+                                    dev_hash="devhash")
+        assert exc.value.code == "invalid_format"
+        assert exc.value.actual_length == actual
+        assert exc.value.expected_length == 17
+        assert "AVELO-XXXX-XXXX-XXXX" in exc.value.message
+    assert opener.calls == []
+
+
+def test_license_key_hint_and_length_message_en_id():
+    import i18n
+    for lang in ("en", "id"):
+        hint = i18n.t("license_key_hint", lang)
+        assert "AVELO-XXXX-XXXX-XXXX" in hint
+        message = i18n.t("next_license_length", lang) % 13
+        assert "17" in message and "13" in message
+        assert "AVELO-XXXX-XXXX-XXXX" in message
+
+
+def test_activate_sends_normalized_license_key(monkeypatch):
+    token, public_b64 = make_token(device="devhash")
+    monkeypatch.setattr(license_client, "PUBLIC_KEY_B64", public_b64)
+    payload = {"token": token, "tier": "pro",
+               "features": list(license_client.TIER_FEATURES["pro"]),
+               "expires_at": None,
+               "offline_until": int(time.time()) + 3600}
+    opener = fake_opener([(200, payload)])
+    info = license_client.activate(
+        ' "avelo abcd 1234 efgh"\n', opener=opener,
+        dev_hash="devhash")
+    assert info["tier"] == "pro"
+    assert opener.calls[0][2]["license_key"] == \
+        "AVELO-ABCD-1234-EFGH"

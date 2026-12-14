@@ -30,3 +30,7 @@ License client for the freemium tiers.
 - Keyboard text keeps colons and capital letters. The main menu
   repeats the last result above the prompt. The dashboard reuses
   its open tab when it can.
+- Licence key entry formats itself: paste or type with or
+  without strips, spaces, lower or upper case. Grouped stars
+  and a `(17/17)` count show, strips appear automatically, and
+  a wrong length is refused locally with a clear message.
