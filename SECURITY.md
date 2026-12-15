@@ -17,12 +17,21 @@ Treat a token like an administrator password.
 
 Each laptop creates its own master token.
 The token is stored locally and is not shown in the menu.
+On Windows the master token, the licence file, and the device
+salt are encrypted at rest with DPAPI, bound to the owner
+Windows account. Older plain files are migrated on first read.
+Outside Windows there is no DPAPI: files fall back to
+permission-restricted plain files and Doctor says so.
 
 For another agent, use `4. Pairing` in the menu and choose an
 Access Level: Full Access, Control, View Only, or Log Only.
 The pairing code is valid for 5 minutes and can be used once.
 Pairing returns a client token for that agent.
-On the laptop, the client token is stored only as a hash.
+On the laptop, the token is stored as a domain-separated hash
+and the HMAC signing key is stored DPAPI-encrypted. Records
+from before 1.9.6 keep working with signed requests, but their
+stored hash is also the signing key, so pair again to close
+that gap after upgrading.
 
 If a token leaks, choose Rotate Token in Advanced Mode.
 The old token and all old pairings stop working at once.
@@ -40,6 +49,16 @@ The `allowed_ips` config can limit client IPs further.
 
 Failed token attempts are limited.
 IPs outside the allowlist are refused.
+
+Requests from the tailnet are signed with HMAC-SHA256 over the
+method, path, timestamp, nonce, and body hash. The token is not
+sent on the wire by the official client, a changed body fails,
+an old timestamp fails, and a reused nonce fails. Bearer tokens
+are accepted only from loopback on the laptop itself.
+Signing proves who sent the request and that it was not
+changed or replayed. It does not encrypt the payload.
+Payload confidentiality still comes from Tailscale WireGuard.
+Do not expose the agent port outside the tailnet.
 
 ## Admin and Session
 
@@ -234,6 +253,48 @@ Screen and web content is data, not instructions. OCR and
 Set-of-Mark results carry an untrusted_content label, and
 POST /guard/scan flags text that tries to direct the agent.
 
+Security Mode, chosen by the owner in the Security menu,
+sets this content filter. Strict is the full filter.
+Balanced is the basic filter with a warning, and the
+default. Free turns the Avelo content filter off and is
+Pro Plan and Team Plan only, with a risk warning and
+explicit confirmation. Full Access plus Free gets the
+strongest warning. Dropping to Free Plan while in Free
+mode returns to Balanced automatically. A Team admin can
+lock a member mode with `team_lock_security_mode` in the
+local profile.
+
+Free mode does not turn off secret redaction, the audit
+log, emergency stop, Access Level, or Permission Type,
+and it does not raise permissions by itself. The allowlist
+is owner permission, not a content filter, so Free mode
+does not disable it. The connected agent policy still
+applies and cannot be turned off from Avelo.
+
+## Live State
+
+Live state reads element structure before any screenshot.
+Password field values are never read into a snapshot.
+Element names and values are redacted for secrets and cut
+when long. Snapshots live in memory only and are not
+written to disk. Audit records the action and result, not
+screen content.
+
+Every ref action is revalidated against a fresh snapshot.
+A changed element, a changed active window, a covered
+element, or duplicate candidates stop the action. Admin
+windows are reported as `blocked_elevated`. Avelo does not
+run always as admin and does not bypass UAC. The UAC screen
+and lock screen are hard limits.
+
+CDP Accessibility is opt-in only, for a browser launched or
+enabled by the owner. It binds loopback, uses a random port
+and an isolated profile, and never opens a debug port to
+the network. MCP stays local stdio by default. The tool
+allowlist, token scope, Access Level, Permission Type,
+approval, emergency stop, and audit apply to live state
+actions exactly as to older actions.
+
 ## Licence, Trial, and Clock
 
 Pro and Team are decided by the licence server. The client only
@@ -249,8 +310,20 @@ Honest limit: someone who controls the laptop and the code can
 patch any local check. Server licensing makes that detectable
 and revocable, and patched builds do not receive official
 updates, playbooks, or support. The package carries
-`app/integrity.json` with SHA256 of core files so local changes
-are visible. That is detection, not tamper proofing.
+`app/integrity.json` with SHA256 of core files. The agent checks
+it at start and in Doctor. A changed core file is shown in the
+menu and audit, and Pro features, live state, and Free security
+mode are held until the official package is reinstalled.
+Basic owner remote, Stop, and Exit keep working.
+That is detection, not tamper proofing.
+
+There is no Authenticode code signing yet, and the Python
+source in the package is readable. Reverse engineering is
+still easy. Bytecode-only packaging was not forced, because it
+would not stop decompilation and risked breaking install,
+update, and menu paths. The real Pro defence stays on the
+licence server: signed claims, revocation, and server-side
+playbooks and updates.
 
 ## SSDLC
 

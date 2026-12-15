@@ -21,12 +21,30 @@ Replace it with the Tailscale address of the target laptop.
 
 ## Headers
 
+Requests from the tailnet are signed with HMAC-SHA256.
+The token itself is never sent by the official client.
+
 ```text
-Authorization: Bearer <token>
+X-Avelo-Key-Id: <first 16 hex of SHA256(token)>
+X-Avelo-Timestamp: <unix seconds>
+X-Avelo-Nonce: <random hex>
+X-Avelo-Signature: <HMAC-SHA256 hex>
 X-Agent-Name: AgentName
 X-Agent-Task: Task being worked on
 ```
 
+The signing key is `SHA256(token)`. The signed text is the
+method, the path with query, the timestamp, the nonce, and the
+SHA256 hex of the body, one per line. The server accepts a
+timestamp within 120 seconds and rejects a reused nonce.
+A changed body, an old timestamp, or a replay returns `401`.
+
+`Authorization: Bearer <token>` is accepted only from loopback
+on the laptop itself, for the owner CLI. Bearer from the tailnet
+is refused. Pairing redeem is the one unsigned endpoint, because
+the client has no token yet.
+
+Use `connor_client.py` or the MCP adapter. They sign for you.
 Never write a token in a repo, a log, or a public chat.
 
 ## Pairing
@@ -53,13 +71,15 @@ Only one agent can control a laptop at a time.
 
 Claim the session before changing the laptop:
 
-```bash
-curl -X POST http://100.x.x.x:8765/session/claim \
-  -H "Authorization: Bearer <token>" \
-  -H "X-Agent-Name: AgentName" \
-  -H "X-Agent-Task: Check the lab" \
-  -H "Content-Type: application/json" \
-  -d '{"agent":"AgentName","task":"Check the lab"}'
+Use the official client, it signs the request:
+
+```python
+from connor_client import AgentClient
+
+client = AgentClient("http://100.x.x.x:8765", token="<token>",
+                     agent_name="AgentName", task="Check the lab")
+client.claim()
+```
 ```
 
 If another agent is using the laptop, the response is `409`.
@@ -220,11 +240,9 @@ Control a service:
 ### File Upload
 
 ```bash
-curl -X POST "http://100.x.x.x:8765/files/upload?path=C:/Users/Name/Downloads" \
-  -H "Authorization: Bearer <token>" \
-  -H "X-Agent-Name: AgentName" \
-  -H "X-Agent-Task: Upload a lab file" \
-  -F "file=@example.txt"
+Signed like every tailnet request. The signature covers the
+multipart body bytes. Use the official client or sign the exact
+body you send.
 ```
 
 The destination folder must be inside an allowed folder.
@@ -232,18 +250,13 @@ The destination folder must be inside an allowed folder.
 ## Python Example
 
 ```python
-import requests
+from connor_client import AgentClient
 
-base = "http://100.x.x.x:8765"
-headers = {
-    "Authorization": "Bearer <token>",
-    "X-Agent-Name": "AgentName",
-    "X-Agent-Task": "Check laptop status",
-}
-
-status = requests.get(base + "/status", headers=headers, timeout=10)
-status.raise_for_status()
-print(status.json()["hostname"], status.json()["is_admin"])
+client = AgentClient("http://100.x.x.x:8765", token="<token>",
+                     agent_name="AgentName",
+                     task="Check laptop status")
+status = client.connect()
+print(status["hostname"], status["is_admin"])
 ```
 
 For control, claim the session first, do the actions, then release.
@@ -258,8 +271,7 @@ ws://100.x.x.x:8765/live?fps=8&quality=55&agent=AgentName
 
 - `fps`: 1 to 15, default 8
 - `quality`: 10 to 95, default 55
-- Token from the `Authorization: Bearer <token>` header,
-  or the `token` query parameter for compatibility
+- Signed HMAC headers, same as HTTP. Bearer only from loopback
 - Live view only runs with a valid token and an active session
   owned by the same agent
 - The server sends a JSON `hello`, then pairs of JSON `frame_meta`
@@ -605,8 +617,18 @@ close the browser, then reopen it with
 `--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1`.
 Never expose the CDP port to a network.
 
-Clicks still go through the agent mouse, not CDP,
-so audit and approval stay the same.
+Live state web refs (`sources=cdp`) carry real bounds:
+one `DOMSnapshot.captureSnapshot` call fills screen bounds
+for every Accessibility node that has layout, converted with
+window position, browser chrome, scroll, and
+devicePixelRatio. Nodes without layout keep zero bounds and
+are never clicked blind (`no_bounds`). Clicking a web ref
+scrolls the element into view, verifies its centre is inside
+the viewport, then uses `Input.dispatchMouseEvent` in
+viewport coordinates, so Windows display scaling does not
+decide whether the click lands. `scroll` on a web ref sends
+a mouse wheel and proves `scrollY` changed. Iframe contents
+are not read yet. Audit and approval stay the same.
 
 ### Region Hash and Wait for Change
 
@@ -988,6 +1010,83 @@ one key per member, bound to that member's laptop. The licence
 key and token are never returned. Pro and Team features return
 `402` with `license_required` when not active.
 See `docs/LICENSE.md`.
+
+### Security Mode v1.9.6
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/security-mode` | Active Security Mode, tier, team lock |
+| POST | `/security-mode` | Owner loopback only. Body `mode`, `confirmed` |
+
+Modes are `strict`, `balanced` (default), and `free`.
+Free has no Avelo content filter and is Pro Plan and Team
+Plan only. It needs `confirmed: true` from the owner
+warning screen, otherwise the answer is `400`. Free Plan
+gets `402` with `security_mode_pro_required`. A Team admin
+lock answers `400` with `security_mode_team_locked`.
+Mode changes are written to the audit log.
+
+OCR, Set-of-Mark, and `POST /guard/scan` results follow the
+active mode. Strict flags injection patterns in full.
+Balanced flags them with `warning: true`. Free returns
+`matches: []`, `warning: false`, `mode: "free"`, and
+`filter_disabled: true`. Secret redaction, audit log, and
+emergency stop stay on in every mode.
+
+CLI: `agentctl security-mode` shows the mode.
+`agentctl security-mode free` shows the warning and asks
+[y/N]. `agentctl security-mode free --yes` is the explicit
+owner confirmation form.
+
+### Live State v1.9.6
+
+Pro Plan and Team Plan only. Free Plan gets `402` with
+`license_required`. Basic remote keeps working on Free.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/state` | Snapshot, or delta with `since`. Query `sources=uia,cdp,ocr`, `marks=true` |
+| POST | `/state/act` | Action on a ref. Body `snapshot_id`, `ref`, `action`, `value`, or batch `actions` |
+| POST | `/state/wait` | Wait for element, text, window, or settle |
+| GET | `/agent-state` | connecting, idle, working, waiting_approval, done, failed |
+
+Snapshot schema is `avelo.live_state/1`. Elements carry
+`ref`, `role`, `name`, `automation_id`, and `bounds`.
+`patterns` is one comma string. `source` is omitted for the
+default `uia`. Internal fingerprint and runtime id never
+leave the agent. Password elements are marked `is_password`
+and their value is never returned. Secrets are redacted and
+long text is cut. Default limit is 100 elements. OCR reads
+changed regions only, at most 4 regions and 60 elements.
+No changed region means no OCR and `ocr.note` says
+`no_changed_region`.
+
+Actions are `click`, `right_click`, `double_click`,
+`set_text`, `select`, `toggle`, `scroll_to`, `scroll`
+(web page wheel, `value` is deltaY in CSS px, default 600),
+and `focus`.
+A ref is only valid in the latest issued snapshot. An older
+or unknown `snapshot_id` answers `409 stale_ref` and no
+click runs. Batch refs stay bound to the batch snapshot by
+fingerprint. Every action is revalidated against a fresh
+snapshot. `set_text` must read back exactly the requested
+value, otherwise it fails honestly.
+Errors are structured: `stale_ref` and `ambiguous` and
+`not_settled` answer `409`, `blocked_elevated` answers
+`403`. No blind click runs after a failed revalidation.
+Access Level, Permission Type, approval, emergency stop,
+allowlist, and audit apply as with older actions.
+
+CDP is opt-in only. `sources=cdp` without `cdp_opt_in` in
+config or `AVELO_CDP_OPT_IN=1` answers `403` with
+`cdp_not_opted_in`. The browser is launched or enabled by
+the owner, loopback only, random port, isolated profile.
+
+CLI: `agentctl state`, `agentctl state-act`,
+`agentctl state-wait`, `agentctl agent-state`. MCP resource
+`avelo://state/current` and tools `observe`, `act`,
+`wait_for`, `avelo_agent_state`. Tool allowlist and token
+scope still apply.
 
 ### v1.9.5 Safety and Automation
 

@@ -31,9 +31,9 @@ def load_agent(tmp_path, monkeypatch):
 
 def test_version_180(tmp_path, monkeypatch):
     agent = load_agent(tmp_path, monkeypatch)
-    assert agent.VERSION == "1.9.5"
+    assert agent.VERSION == "1.9.6"
     ctl_text = (ROOT / "agentctl.py").read_text(encoding="utf-8")
-    assert 'VERSION = "1.9.5"' in ctl_text
+    assert 'VERSION = "1.9.6"' in ctl_text
 
 
 def test_batch_validation(tmp_path, monkeypatch):

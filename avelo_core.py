@@ -1,4 +1,4 @@
-"""Inti revisi Avelo v1.9.5: ringkas, profil, Terms, tracker.
+"""Inti revisi Avelo v1.9.6: ringkas, profil, Terms, tracker.
 
 Modul ini sengaja tanpa dependensi baru. Semua fungsi murni
 atau file lokal kecil, supaya RAM tetap ringan dan mudah dites.
@@ -169,10 +169,16 @@ def user_config_dir() -> Path:
 PROFILE_FILE_NAME = "profiles.json"
 PROFILE_FIELDS = ("name", "role", "permission_type", "language",
                   "menu_mode", "popup", "popup_x", "popup_y",
-                  "dashboard_columns", "dashboard_theme", "token_budget")
+                  "dashboard_columns", "dashboard_theme", "token_budget",
+                  "security_mode", "team_lock_security_mode")
+# Mode Keamanan terpisah dari Jenis Izin (permission_type).
+# Ketat dan Seimbang untuk semua Plan. Bebas tanpa filter
+# konten hanya Pro/Team, dipilih pemilik dengan konfirmasi.
+SECURITY_MODES = ("strict", "balanced", "free")
 PROFILE_DEFAULTS = {
     "name": "Default", "role": "operator",
     "permission_type": "balanced", "language": "id",
+    "security_mode": "balanced", "team_lock_security_mode": False,
     "menu_mode": "easy", "popup": True, "popup_x": None, "popup_y": None,
     "dashboard_columns": ["name", "provider", "model", "status",
                           "task", "role", "plan"],
@@ -219,6 +225,10 @@ def clean_profile(raw) -> dict:
         profile["role"] = "operator"
     if profile["permission_type"] not in ("strict", "balanced", "free"):
         profile["permission_type"] = "balanced"
+    if profile["security_mode"] not in SECURITY_MODES:
+        profile["security_mode"] = "balanced"
+    profile["team_lock_security_mode"] = bool(
+        profile["team_lock_security_mode"])
     profile["popup"] = bool(profile["popup"])
     # Migrasi popup kotak: posisi notch lama sengaja diabaikan.
     # Popup pertama selalu kecil di atas tengah; hanya posisi
@@ -266,6 +276,71 @@ def set_active_profile(name, path=None) -> dict:
     return clean_profile(data["profiles"][name])
 
 
+# ------------------------------------------------------------ Keamanan
+def security_mode_label(mode, lang="id") -> str:
+    labels = {
+        "id": {"strict": "Ketat", "balanced": "Seimbang",
+               "free": "Bebas"},
+        "en": {"strict": "Strict", "balanced": "Balanced",
+               "free": "Free"},
+    }
+    return labels.get(lang, labels["id"]).get(
+        str(mode or "balanced").lower(), labels["id"]["balanced"])
+
+
+def stored_security_mode(path=None) -> str:
+    """Mode Keamanan tersimpan di profil aktif, tanpa cek tier."""
+    return active_profile(path)["security_mode"]
+
+
+def effective_security_mode(tier=None, path=None) -> dict:
+    """Mode yang benar-benar berlaku untuk tier ini.
+
+    Turun ke Free Plan saat mode Bebas: otomatis kembali
+    Seimbang dan tersimpan, data dan pairing tidak dihapus.
+    Tier kosong berarti tidak dicek, mode tersimpan dipakai.
+    """
+    profile = active_profile(path)
+    mode = profile["security_mode"]
+    tier_key = str(tier or "").lower()
+    reset = False
+    if mode == "free" and tier_key and tier_key not in ("pro", "team"):
+        mode = "balanced"
+        reset = True
+        upsert_profile(dict(profile, security_mode=mode), path=path)
+    return {"mode": mode, "tier": tier_key or None,
+            "team_locked": bool(profile["team_lock_security_mode"]),
+            "reset_to_balanced": reset}
+
+
+def set_security_mode(mode, tier=None, confirmed=False, path=None) -> dict:
+    """Ubah mode Keamanan profil aktif. Gagal dengan kode jelas.
+
+    Bebas hanya Pro/Team dan butuh konfirmasi eksplisit pemilik.
+    Kunci admin Team (team_lock_security_mode di profil) menolak
+    perubahan mode anggota. Mode ini tidak menaikkan Level
+    Akses atau Jenis Izin, dan tidak mematikan redaksi, audit
+    log, atau emergency stop.
+    """
+    mode = str(mode or "").strip().lower()
+    if mode not in SECURITY_MODES:
+        raise ValueError("security_mode_invalid")
+    profile = active_profile(path)
+    if profile["team_lock_security_mode"] \
+            and mode != profile["security_mode"]:
+        raise ValueError("security_mode_team_locked")
+    if mode == "free":
+        if str(tier or "").lower() not in ("pro", "team"):
+            raise ValueError("security_mode_pro_required")
+        if not confirmed:
+            raise ValueError("security_mode_confirmation_required")
+    previous = profile["security_mode"]
+    upsert_profile(dict(profile, security_mode=mode), path=path)
+    return {"mode": mode, "previous": previous,
+            "tier": str(tier or "").lower() or None,
+            "team_locked": bool(profile["team_lock_security_mode"])}
+
+
 # ----------------------------------------------------------------- Terms
 TERMS = {
     "id": (
@@ -307,6 +382,23 @@ def terms_text(lang="id") -> str:
 
 
 # --------------------------------------------------------- Status agent
+AGENT_STATES = ("connecting", "idle", "working", "waiting_approval",
+                "done", "failed")
+
+
+def normalize_agent_state(status):
+    """Status lama dipetakan ke bahasa agent state 1.9.6."""
+    text = str(status or "idle").strip().lower()
+    if text in AGENT_STATES:
+        return text
+    return {"finished": "done", "complete": "done",
+            "completed": "done", "connected": "idle",
+            "running": "working", "queued": "idle",
+            "waiting": "waiting_approval",
+            "approval": "waiting_approval",
+            "error": "failed"}.get(text, "working")
+
+
 class AgentTracker:
     """Status agent yang sedang memakai Avelo: nama, provider, tugas.
 
@@ -326,9 +418,10 @@ class AgentTracker:
             entry = self._agents.get(key, {"started_at": now})
             # Nilai kosong tidak menghapus provider/model/tugas lama,
             # supaya finish() dan heartbeat tidak mengosongkan status.
-            if str(status or "working") in ("done", "finished", "complete"):
+            agent_state = normalize_agent_state(status)
+            if agent_state in ("done", "failed"):
                 entry["finished_at"] = now
-            elif str(status or "working") == "working":
+            elif agent_state == "working":
                 entry.pop("finished_at", None)
             entry.update({
                 "name": key,
@@ -342,6 +435,9 @@ class AgentTracker:
                 "activity_at": now if activity
                 else entry.get("activity_at") or now,
                 "status": str(status or "working")[:30],
+                "agent_state": agent_state,
+                "detail": (redact(activity) if activity
+                           else entry.get("detail") or "")[:120],
                 "last_seen_at": now,
             })
             self._agents[key] = entry
@@ -363,7 +459,7 @@ class AgentTracker:
         except OSError:
             pass
 
-    def update_activity(self, name, activity, now=None):
+    def update_activity(self, name, activity, now=None, source="auto"):
         """Aktivitas real-time agent yang sedang bekerja.
 
         Hanya agent yang sudah claim dan masih working yang
@@ -381,11 +477,22 @@ class AgentTracker:
             if entry is None or str(entry.get("status") or "") \
                     in DONE_STATUSES:
                 return None
+            # Deskripsi heartbeat agent yang masih segar tidak
+            # ditimpa label otomatis aksi berikutnya.
+            if source != "agent" \
+                    and entry.get("activity_source") == "agent" \
+                    and now - float(entry.get("activity_at") or 0) < 5.0 \
+                    and entry.get("activity") != text:
+                return dict(entry)
             same = entry.get("activity") == text
             fresh = now - float(entry.get("activity_at") or 0) < 0.25
             entry["activity"] = text
+            entry["detail"] = text[:120]
+            entry["activity_source"] = source
             entry["activity_at"] = now
             entry["last_seen_at"] = now
+            if str(entry.get("status") or "") not in DONE_STATUSES:
+                entry["agent_state"] = "working"
             rows = [dict(item) for item in self._agents.values()]
             result = dict(entry)
         if not (same and fresh):
@@ -404,7 +511,27 @@ class AgentTracker:
                   reverse=True)
         for row in rows:
             row["idle_seconds"] = round(now - row["last_seen_at"], 1)
+            row["agent_state"] = normalize_agent_state(
+                row.get("agent_state") or row.get("status"))
         return rows
+
+    def agent_state(self, name="", now=None):
+        """Satu status ringkas: state, detail, agent, tugas."""
+        rows = self.snapshot(now=now)
+        row = None
+        if name:
+            row = next((r for r in rows if r.get("name") == name),
+                       None)
+        if row is None and rows:
+            row = rows[0]
+        if row is None:
+            return {"state": "idle", "detail": "", "agent": "",
+                    "task": ""}
+        return {"state": row["agent_state"],
+                "detail": row.get("detail")
+                or row.get("activity") or "",
+                "agent": row.get("name") or "",
+                "task": row.get("task") or ""}
 
 
 TRACKER = AgentTracker(sink=user_config_dir() / "agent-status.json")
@@ -488,14 +615,14 @@ _ACTIVITY_BY_ACTION = (
     (("session.claim",), "starting"),
     (("screenshot", "screen.hash"), "screenshot"),
     (("mouse", "ui.click", "ui.invoke", "detect.click",
-      "live.mouse"), "click"),
+      "live.mouse", "state.act"), "click"),
     (("keyboard", "ui.set_value", "live.keyboard"), "type"),
     (("actions.batch", "live.batch"), "batch"),
     (("shell",), "shell"),
     (("apps.launch",), "open_app"),
-    (("ui.tree", "ui.find", "ui.marks", "detect.find"), "read_screen"),
+    (("ui.tree", "ui.find", "ui.marks", "detect.find", "state.read"), "read_screen"),
     (("ui.find_text", "ui.click_text"), "find_text"),
-    (("ui.wait", "screen.wait_change"), "wait"),
+    (("ui.wait", "screen.wait_change", "state.wait"), "wait"),
     (("files.",), "file"),
     (("browser.",), "browser"),
     (("verify.",), "verify"),
@@ -529,7 +656,23 @@ def activity_label(activity, lang="id") -> str:
     return _truncate(redact(text), 42)
 
 
-def popup_display_rows(rows, lang="id", now=None):
+_SECURITY_MODE_CACHE = {"mtime": None, "mode": "balanced"}
+
+
+def stored_security_mode_cached(path=None) -> str:
+    """Mode tersimpan dengan cache mtime, untuk tick popup."""
+    target = profile_path(path)
+    try:
+        mtime = target.stat().st_mtime
+    except OSError:
+        return "balanced"
+    if _SECURITY_MODE_CACHE["mtime"] != mtime:
+        _SECURITY_MODE_CACHE["mtime"] = mtime
+        _SECURITY_MODE_CACHE["mode"] = stored_security_mode(path)
+    return _SECURITY_MODE_CACHE["mode"]
+
+
+def popup_display_rows(rows, lang="id", now=None, security_mode=None):
     """Baris popup kotak: logo Avelo, nama agent, aktivitas.
 
     Logo agent dinamis menyusul di versi 2.0. Untuk sekarang
@@ -549,6 +692,11 @@ def popup_display_rows(rows, lang="id", now=None):
             detail = activity_label(row.get("activity"), lang) \
                 or _truncate(row.get("task") or "", 42) \
                 or activity_label("working", lang)
+            # Indikator mode Bebas tetap kecil di popup yang sama.
+            if str(security_mode or "").lower() == "free":
+                detail = _truncate(
+                    "%s \u00b7 %s" % (
+                        detail, security_mode_label("free", lang)), 42)
         out.append({
             "logo": "avelo",
             "name": _truncate(who, 28),
@@ -618,6 +766,26 @@ def popup_snap(x, y, screen_width, width=POPUP_WIDTH):
         if abs(x - home_x) <= 80:
             x = home_x
     return int(x), int(y)
+
+
+def popup_mask_region(profile=None, screen_width=None):
+    """Daerah popup sendiri untuk dimask dari frame diff.
+
+    Animasi loading boxes popup bukan perubahan layar pengguna.
+    Posisi mengikuti profil hasil drag; tanpa posisi tersimpan,
+    fallback atas tengah. Popup mati berarti tidak ada mask.
+    """
+    profile = clean_profile(profile) if profile else active_profile()
+    if not profile.get("popup", True):
+        return None
+    x, y = profile.get("popup_x"), profile.get("popup_y")
+    if x is None or y is None:
+        x, y = popup_default_position(screen_width or 1920)
+    margin = 8
+    return {"x": max(0, int(x) - margin),
+            "y": max(0, int(y) - margin),
+            "w": POPUP_MAX_WIDTH + margin * 2,
+            "h": POPUP_ROW_H + POPUP_SHADOW + margin * 2}
 
 
 def avelo_popup_logo_path():
@@ -943,8 +1111,9 @@ class TrackerPopup:
             if state["drag"]:
                 root.after(30, tick)
                 return
-            rows = popup_display_rows(self.tracker.snapshot(),
-                                      lang=self.lang)
+            rows = popup_display_rows(
+                self.tracker.snapshot(), lang=self.lang,
+                security_mode=stored_security_mode_cached())
             is_done = bool(rows) and rows[0]["done"]
             signature = tuple((r["name"], r["detail"], r["done"])
                               for r in rows)

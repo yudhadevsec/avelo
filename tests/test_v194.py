@@ -42,8 +42,8 @@ def license_config(tmp_path, monkeypatch):
 
 
 def test_version_194():
-    assert agent.VERSION == "1.9.5"
-    assert agentctl.VERSION == "1.9.5"
+    assert agent.VERSION == "1.9.6"
+    assert agentctl.VERSION == "1.9.6"
 
 
 def test_ed25519_rfc8032_vector():
@@ -268,17 +268,18 @@ def test_menu_order_logical_and_described(monkeypatch):
     monkeypatch.setenv("AVELO_LANGUAGE", "id")
     easy = [a for _l, a in menu.menu_items("easy")]
     assert easy == ["start", "status", "stop", "pairing", "guide",
-                    "dashboard", "license", "language", "advanced",
-                    "profile", "agents", "terms", "help", "exit"]
+                    "dashboard", "license", "security", "language",
+                    "advanced", "profile", "agents", "terms",
+                    "help", "exit"]
     easy_pending = [a for _l, a in menu.menu_items("easy", pending=1)]
     assert easy_pending[5] == "approvals"
     advanced = [a for _l, a in menu.menu_items("advanced")]
     assert advanced == ["start", "status", "stop", "pairing", "guide",
-                        "approvals", "settings", "playbooks",
-                        "dashboard", "updates", "audit", "license",
-                        "doctor", "emergency", "logs", "rotate",
-                        "language", "easy", "profile", "agents",
-                        "terms", "help", "exit"]
+                        "approvals", "settings", "security",
+                        "playbooks", "dashboard", "updates", "audit",
+                        "license", "doctor", "emergency", "logs",
+                        "rotate", "language", "easy", "profile",
+                        "agents", "terms", "help", "exit"]
     # Tiap pilihan punya penjelasan satu kalimat, bukan daftar koma.
     for action in set(easy + advanced):
         text = menu.menu_description(action)
@@ -288,7 +289,7 @@ def test_menu_order_logical_and_described(monkeypatch):
     assert lines[0] == "Utama"  # kategori di atas kelompoknya
     assert lines[1] == " 1. Start"
     assert lines[2] == " 2. Status"  # tanpa deskripsi, clean
-    assert "22. Help" in lines and "23. Keluar" in lines
+    assert "23. Help" in lines and "24. Keluar" in lines
     help_text = "\n".join(menu.help_lines([]))
     assert "Nyalakan Avelo supaya agent bisa terhubung." in help_text
     # Nomor sejajar: label mulai di kolom yang sama.
@@ -421,8 +422,8 @@ def test_menu_result_repeated_above_next_prompt(capsys, monkeypatch):
     monkeypatch.setattr(menu, "show_intro", lambda: None)
     monkeypatch.setattr(menu, "clear", lambda: None)
     monkeypatch.setattr(menu, "check_update_on_open", lambda: None)
-    # 6 Dashboard (Free, pesan Pro), lalu 14 Keluar.
-    answers = iter(["6", "14"])
+    # 6 Dashboard (Free, pesan Pro), lalu 15 Keluar.
+    answers = iter(["6", "15"])
     monkeypatch.setattr("builtins.input",
                         lambda prompt="": next(answers))
     assert menu.main() == 0

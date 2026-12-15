@@ -1,5 +1,114 @@
 # Changelog
 
+## 1.9.6
+
+- In-place updates in one folder. Stable updates, version
+  switch, and development patches stage into a hidden
+  `.avelo-update` folder inside the current install. Stop
+  Avelo, close the menu, and reopen `Start.bat` in the same
+  folder to apply before the agent starts. No new version
+  folder. Config, license, salt, pairing, token, audit, and
+  owner playbooks are never overwritten. The previous version
+  is one backup zip at `.avelo-update/backup.zip`, replaced
+  each update. A failed apply restores it and cleans staging.
+  Locked files are renamed aside as `.avelo-old`.
+
+Live state and layered recognition. The agent reads screen
+structure first. Screenshot is the last path, not the first.
+
+- Snapshot schema `avelo.live_state/1`: active window,
+  elements with ref, role, name, automation id, bounds,
+  enabled, visible, action patterns, source, focus,
+  changed regions, and settle status. Password field
+  values are never read into a snapshot.
+- Delta since a snapshot: added, removed, and changed
+  elements, focus change, and window change. Small changes
+  send a small payload.
+- Element refs are per snapshot with a stable fingerprint.
+  Actions carry `snapshot_id` and `ref` and are revalidated
+  before they run. Changed elements stop as `stale_ref`,
+  admin windows as `blocked_elevated`, moving screens as
+  `not_settled`, and duplicate candidates as `ambiguous`.
+  No blind clicks.
+- Frame diff by tile hash, changed regions, OCR only on
+  changed regions, and wait settle with a quiet window and
+  a clear timeout.
+- Structured actions on refs: click, right click, double
+  click, set text with read back verification, select,
+  toggle, scroll to element, and focus. Batch steps keep
+  the verifier. Access Level, Permission Type, approval,
+  emergency stop, allowlist, and audit still apply.
+- CDP Accessibility is opt-in only, for a browser launched
+  or enabled by the owner: loopback, random port, isolated
+  profile. Web element refs die on navigation. Bounds come
+  from one DOMSnapshot call, clicks use Input CDP in
+  viewport coordinates after scrollIntoView, and `scroll`
+  proves the page position changed. Zero bounds means no
+  click. Iframe contents are not read yet.
+- Set-of-Mark numbers structured elements on demand.
+- Agent state in one language for popup, dashboard, API,
+  and MCP: connecting, idle, working, waiting_approval,
+  done, failed. A fresh heartbeat description is not
+  overwritten by an automatic action label.
+- API: `GET /state`, `POST /state/act`, `POST /state/wait`,
+  `GET /agent-state`. Live state is Pro Plan and Team Plan.
+  Free Plan gets `402` and basic remote keeps working.
+  CLI: `agentctl state`, `state-act`, `state-wait`,
+  `agent-state`. MCP resource `avelo://state/current` and
+  tools `observe`, `act`, `wait_for`.
+
+Security menu in Easy Mode and Advanced Mode.
+
+- Strict: full prompt injection filter. Screen text is
+  always data, not instructions.
+- Balanced: basic filter with a warning when screen text
+  looks like an instruction. This is the default.
+- Free: no Avelo content filter. Pro Plan and Team Plan
+  only, with a risk warning screen and explicit
+  confirmation. Full Access plus Free gets the strongest
+  warning.
+- The mode is stored in the local profile outside the
+  install folder, so it survives updates. Dropping to
+  Free Plan while in Free mode returns to Balanced
+  automatically. A Team admin can lock a member mode with
+  `team_lock_security_mode` in the profile.
+- The active mode shows in the menu header, the owner
+  dashboard, and the agent status popup while Free.
+  Free is bright red and bold.
+- API: `GET /security-mode` and owner loopback only
+  `POST /security-mode`. CLI: `agentctl security-mode`.
+  Mode changes are written to the audit log.
+- Secret redaction, audit log, emergency stop, Access
+  Level, and Permission Type cannot be turned off in any
+  mode. Free mode does not raise permissions by itself.
+
+Crypto hardening.
+
+- Tailnet requests are signed with HMAC-SHA256 over method,
+  path, timestamp, nonce, and body hash. The official client
+  and MCP adapter never send the token on the wire. Bearer is
+  loopback owner CLI only. Changed body, stale timestamp, and
+  nonce replay return 401 and are audited without secret values.
+  Pairing redeem stays unsigned, the client has no token yet.
+  Older client records keep working signed. Pair again after
+  upgrading so the signing key is stored DPAPI-encrypted
+  instead of matching the old stored hash.
+- Windows DPAPI encrypts the licence file, master token, and
+  device salt for the owner account. Plain older files migrate
+  on first read. Outside Windows the fallback is a
+  permission-restricted plain file and Doctor says so.
+- Core file integrity is checked at start and in Doctor.
+  A modified build shows in the menu and audit, and Pro
+  features, live state, and Free security mode are held until
+  the official package is reinstalled. Basic owner remote,
+  Stop, and Exit keep working.
+- Doctor adds request signing, DPAPI, integrity, and
+  transport checks.
+- Honest limits: signing is not payload encryption, that
+  still comes from Tailscale WireGuard. No Authenticode yet.
+  Python source stays readable, reverse engineering is still
+  easy, and Pro defence stays on the licence server.
+
 ## 1.9.5
 
 Team and Pro features. Check for Updates from v1.9.4 offers
@@ -218,9 +327,9 @@ downloaded only when a task needs them.
   offers Download, Later, and Skip this version in English and
   Indonesia. Download verifies SHA256 from the
   release digest, a release without a digest is refused, install
-  needs explicit owner approval, and the new version goes to a
-  new folder while the old folder stays for rollback. Local
-  pairing and settings files are copied, never taken from the zip.
+  needs explicit owner approval, and the new version stages
+  in place in the same folder. Local pairing and settings
+  files are kept, never taken from the zip.
   While the repo is private, the check needs a read only token from
   `AVELO_GITHUB_TOKEN` or the local update config outside the
   package. Without a token the check fails honestly with a simple
@@ -228,8 +337,8 @@ downloaded only when a task needs them.
 - Version switcher in the update menu. Older and newer releases
   are listed from GitHub with installed and latest marks, a
   clear downgrade warning, y/N confirmation before download and
-  before install, SHA256 verification, install to a new folder,
-  and the current folder kept for rollback.
+  before install, SHA256 verification, and in-place install
+  in the same folder with one backup zip for rollback.
 - Hierarchical menu sessions. Playbooks, updates, permission
   settings and requests, Guide, language, and Easy or Advanced
   Mode run on a navigation stack with breadcrumb and session
@@ -564,3 +673,17 @@ approval, verifier, watchdog cleanup, and hidden shell windows.
   Agents shows model, task, access, and session with Back;
   warnings wrap to terminal width; Terms is one numbered
   paragraph per point.
+
+- Development patch menu, development only: with
+  `"dev_mode": true` in `app/config.json` or `AVELO_DEV_MODE=1`
+  the menu shows Download Development Patch. Newest GitHub
+  prerelease, tag, size, and SHA256 shown, owner confirms
+  before download and install, SHA256 verified, staged in
+  place in the same folder keeping config, license, pairing,
+  and owner data. No forced restart. Without dev_mode there
+  is no menu
+  item. First build with the menu installs manually once.
+- Config fix: BOM config files from PowerShell parse again,
+  unknown owner keys survive rewrites, and an unreadable
+  config is never overwritten with defaults. `cdp_opt_in` and
+  `dev_mode` are in the default and example config.

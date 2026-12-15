@@ -1,0 +1,1 @@
+{"allowed_apps":[],"allowed_commands":[],"allowed_domains":[],"allowed_ips":[],"allowed_roots":[],"allowed_tools":[],"cdp_opt_in":false,"cors_origins":["http://127.0.0.1:8765","http://localhost:8765"],"dev_mode":false,"host":"auto","idle_timeout_seconds":600,"owner_label":"","port":8765}

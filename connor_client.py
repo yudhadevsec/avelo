@@ -1,4 +1,4 @@
-"""Client helper Avelo v1.9.5.
+"""Client helper Avelo v1.9.6.
 
 Token dibaca dari argumen atau environment AVELO_TOKEN.
 AGENT_REMOTE_TOKEN tetap diterima untuk kompatibilitas.
@@ -14,6 +14,7 @@ import urllib.request
 from typing import Iterator, Optional
 
 import avelo_core
+import crypto_hardening
 
 
 class AgentClient:
@@ -32,18 +33,24 @@ class AgentClient:
         self.token_budget = max(100, min(8000, int(token_budget)))
         self._last_by_path = {}
 
-    def _headers(self) -> dict:
-        return {
-            "Authorization": f"Bearer {self.token}",
+    def _headers(self, method: str = "GET", path: str = "/",
+                 body: bytes = b"") -> dict:
+        # Signed HMAC. Token tidak dikirim di kabel.
+        headers = crypto_hardening.sign_headers(
+            self.token, method, path, body or b"")
+        headers.update({
             "X-Agent-Name": self.agent_name,
             "X-Agent-Task": self.task,
             "Content-Type": "application/json",
-        }
+        })
+        return headers
 
     def request(self, method: str, path: str, body: Optional[dict] = None):
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.base_url + path, data=data,
-                                     headers=self._headers(), method=method)
+        req = urllib.request.Request(
+            self.base_url + path, data=data,
+            headers=self._headers(method, path, data or b""),
+            method=method)
         try:
             with urllib.request.urlopen(req, timeout=130) as response:
                 raw = response.read()
@@ -187,6 +194,46 @@ class AgentClient:
         self._last_by_path[path] = result
         return self.compact(result, before=before)
 
+    def state(self, since=None, sources="uia", marks=False,
+              max_depth=8, max_elements=140) -> dict:
+        """Live state: snapshot ringkas atau delta sejak snapshot."""
+        params = {"sources": sources, "max_depth": max_depth,
+                  "max_elements": max_elements, "marks": marks}
+        if since is not None:
+            params["since"] = since
+        return self.request(
+            "GET", "/state?" + urllib.parse.urlencode(params))
+
+    def observe(self, **kwargs) -> dict:
+        return self.state(**kwargs)
+
+    def state_act(self, snapshot_id, ref, action, value=None,
+                  require_settled=True, verify=None) -> dict:
+        body = {"snapshot_id": snapshot_id, "ref": ref,
+                "action": action,
+                "require_settled": require_settled}
+        if value is not None:
+            body["value"] = value
+        if verify is not None:
+            body["verify"] = verify
+        return self.request("POST", "/state/act", body)
+
+    def act(self, *args, **kwargs) -> dict:
+        return self.state_act(*args, **kwargs)
+
+    def state_wait(self, condition=None, timeout_ms=10000,
+                   poll_ms=250, sources="uia") -> dict:
+        return self.request("POST", "/state/wait", {
+            "condition": condition or {},
+            "timeout_ms": timeout_ms, "poll_ms": poll_ms,
+            "sources": sources})
+
+    def wait_for(self, *args, **kwargs) -> dict:
+        return self.state_wait(*args, **kwargs)
+
+    def agent_state(self) -> dict:
+        return self.request("GET", "/agent-state")
+
     def agents(self) -> dict:
         return self.request("GET", "/agents")
 
@@ -245,11 +292,8 @@ class AgentClient:
         query = urllib.parse.urlencode({"fps": fps, "quality": quality,
                                         "agent": self.agent_name})
         url = f"{scheme}://{parsed.netloc}/live?{query}"
-        headers = {
-            "Authorization": f"Bearer {self.token}",
-            "X-Agent-Name": self.agent_name,
-            "X-Agent-Task": self.task,
-        }
+        headers = self._headers("GET", "/live?" + query, b"")
+        headers.pop("Content-Type", None)
         count = 0
         with ws_connect(url, additional_headers=headers) as ws:
             metadata = {}
@@ -268,7 +312,7 @@ class AgentClient:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Client Avelo v1.9.5")
+    parser = argparse.ArgumentParser(description="Client Avelo v1.9.6")
     parser.add_argument("base_url", help="Contoh http://100.x.x.x:8765")
     parser.add_argument("--agent", default="Connor")
     parser.add_argument("--task", default="Remote GUI")

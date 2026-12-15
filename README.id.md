@@ -74,7 +74,8 @@ Pemilik bisa menghentikan Avelo atau rotate token kapan saja.
   ketertinggalan versi terpasang, dan ringkasan yang baru dari
   catatan release, dengan Download, Nanti, dan Lewati versi ini. Digest
   SHA256 diverifikasi sebelum pasang, pasang butuh persetujuan
-  pemilik, folder lama tetap ada untuk rollback
+  pemilik, update diterapkan in-place di folder yang sama
+  sesudah Stop dan buka menu lagi, cadangan satu zip rollback
 - Playbook aplikasi di folder `Playbook/` repo, diunduh on-demand
   per tugas dan dicache lokal setelah verifikasi SHA256. Paket
   inti tetap ringan, hanya membawa katalog
@@ -132,25 +133,31 @@ Penjelasan ada di **Help**, sebelum Keluar:
  5. Guide
  6. Dashboard Pemilik \u2605 PRO
  7. Lisensi
- 8. Bahasa / Language
- 9. Advanced Mode
-10. Help
-11. Keluar
+ 8. Keamanan
+ 9. Bahasa / Language
+10. Advanced Mode
+11. Profil
+12. Agent Terhubung
+13. Syarat Penggunaan
+14. Help
+15. Keluar
 
 Bila ada permintaan izin menunggu, Permintaan Izin tampil di
 Easy Mode setelah Guide, sebelum Dashboard Pemilik.
 
 Advanced Mode menjaga nomor 1 sampai 5 tetap sama, lalu
-Permintaan Izin, Pengaturan Izin, Playbook, Dashboard Pemilik,
-Cek Update, Lisensi, Logs, Rotate Token, Bahasa / Language,
-Easy Mode, Help, dan Keluar terakhir.
+Permintaan Izin, Pengaturan Izin, Keamanan, Playbook,
+Dashboard Pemilik, Cek Update, Laporan Audit, Lisensi,
+Doctor, Emergency Stop, Logs, Rotate Token,
+Bahasa / Language, Easy Mode, Profil, Agent Terhubung,
+Syarat Penggunaan, Help, dan Keluar terakhir.
 
 Header menampilkan `Account: Free`, `Account: Pro` ungu cerah,
 atau `Account: Team` oranye cerah. Setelah aktivasi, bila server
 lisensi mengirim nama pemilik, Avelo menyapa nama itu sesuai
 waktu, misalnya "Selamat pagi, Yudha Pratama, siap automasi?"
-Satu baris di bawah header menampilkan koneksi, Jenis Izin, dan
-izin menunggu.
+Satu baris di bawah header menampilkan koneksi, Jenis Izin,
+Mode Keamanan, dan izin menunggu.
 
 Menu Pro ditandai \u2605 PRO ungu cerah. Label hilang setelah
 fitur aktif. Bila Free memilihnya, muncul pesan khusus Pro
@@ -219,6 +226,29 @@ Izin sementara hanya berlaku selama Avelo jalan.
 Izin tetap tersimpan lokal sampai dicabut di Pengaturan Izin.
 Tidak ada yang bisa menyetujui permintaannya sendiri.
 
+## Mode Keamanan
+
+Mode Keamanan mengatur filter konten layar. Terpisah dari
+Level Akses dan Jenis Izin. Ubah di menu Keamanan di Easy
+Mode atau Advanced Mode. Seimbang adalah bawaan.
+
+| Mode Keamanan | Filter konten | Plan |
+|---|---|---|
+| Ketat | Filter prompt injection penuh | Semua Plan |
+| Seimbang | Filter dasar dengan peringatan | Semua Plan |
+| Bebas | Tanpa filter konten Avelo | Pro Plan dan Team Plan |
+
+Mode Bebas butuh layar peringatan risiko dan konfirmasi
+eksplisit. Full Access plus Bebas mendapat peringatan
+paling keras. Mode tersimpan di profil lokal dan awet
+setelah update. Turun ke Free Plan saat mode Bebas otomatis
+kembali Seimbang.
+
+Redaksi rahasia, audit log, emergency stop, Level Akses,
+dan Jenis Izin tetap jalan di semua mode. Mode Bebas tidak
+menaikkan izin sendiri. Kebijakan agent yang terhubung
+tetap berlaku dan tidak bisa dimatikan dari menu ini.
+
 ## Guide: Ready to Set
 
 Pilih `5. Guide`, atau jalankan `agentctl guide`.
@@ -230,6 +260,23 @@ bila belum lulus. Bila semua cek lulus, Guide menampilkan Ready to set.
 
 Di menu, `[OK]` dan Ready to set hijau cerah dan bold,
 peringatan kuning dan bold, cek yang belum lulus merah cerah dan bold.
+
+## Live State
+
+Live state membaca struktur layar lebih dulu. Screenshot
+jalan terakhir. Snapshot berisi jendela aktif dan elemen
+dengan ref, peran, nama, batas, dan pola aksi. Delta sejak
+snapshot sebelumnya hanya mengirim yang berubah. Aksi
+memakai `snapshot_id` dan `ref` dan direvalidasi sebelum
+jalan, jadi elemen berubah berhenti sebagai `stale_ref`,
+bukan klik buta. Nilai kolom password tidak pernah dibaca.
+
+Urutan pengenalan: jalur langsung, UI Automation, CDP
+Accessibility untuk browser opt-in, OCR daerah berubah,
+Set-of-Mark, lalu screenshot wilayah dan penuh. Live state
+fitur Pro Plan dan Team Plan. Status agent satu bahasa
+untuk popup, dashboard, API, dan MCP: connecting, idle,
+working, waiting_approval, done, failed.
 
 ## Deteksi dan OCR
 
@@ -266,10 +313,14 @@ peringatan jelas sebelum downgrade, dan bertanya y/N sebelum
 download dan lagi sebelum pasang. Jawaban kosong berarti Tidak.
 Download memverifikasi digest SHA256 dari
 release sebelum apa pun dipasang. Pasang hanya setelah pemilik
-menjawab ya, ke folder baru di sebelah folder lama. Folder lama
-tetap utuh untuk rollback, dan file lokal seperti pairing dan
-pengaturan disalin ke folder baru. Stop Avelo lama, lalu buka
-`Start.bat` di folder baru.
+menjawab ya, disiapkan di folder tersembunyi `.avelo-update`
+di dalam folder instalasi yang sama. Stop Avelo, tutup menu,
+lalu buka `Start.bat` lagi di folder yang sama: update
+diterapkan in-place sebelum agent jalan. Tidak ada folder
+versi baru. Config, lisensi, pairing, dan data pemilik tidak
+pernah ditimpa. Versi sebelumnya disimpan sebagai satu zip
+cadangan di `.avelo-update/backup.zip` untuk rollback. Agent
+masih jalan berarti penerapan ditunda dengan pesan jelas.
 
 Selama repo private, cek update butuh token baca GitHub dari
 `AVELO_GITHUB_TOKEN` atau config update lokal di luar paket, di
@@ -387,28 +438,64 @@ tetap berlaku di agent. Adapter tidak mencetak token.
 
 ![Chart performa Avelo](assets/avelo-performance.png)
 
-Diukur di laptop Windows asli, 13 Desember 2026. Klik GUI dan OCR
-manual, tanpa console atau inspect, tanpa mengubah pengaturan.
-Bahasa OCR en-GB dan en-US. Angka jujur, termasuk kegagalan:
+Diukur di laptop Windows asli, DESKTOP-3BNK6TC,
+15 Desember 2026. Angka jujur, termasuk kegagalan.
+Setiap versi mendapat chart ini, dibuat ulang oleh
+`scripts/benchmark_chart.py` hanya dari data terukur.
 
-- Klik teks OCR di laptop Yudha: 10 dari 10 target pada percobaan
-  pertama, bahasa OCR en-GB. Run sebelumnya di jalur yang sama
-  8 dari 10, lalu 9 dari 10, sebelum perbaikan akhir. Run pertama
-  di laptop Pasha 5 dari 10, dan hasil itu yang mendorong perbaikan.
-- Benchmark brutal di laptop Yudha, alur berbeda lintas Explorer,
-  Chrome, dan Firefox: 13 dari 15 klik teks OCR yang terlihat pada
-  percobaan pertama. Dua yang gagal: kata pendek Yes tidak ketemu,
-  dan View kedua terbaca sebagai bagian frasa.
-  Run berhenti lebih awal saat service restart, jadi Settings,
-  Control Panel, Notepad, Calculator, dan pelepasan sesi yang bersih
-  belum teruji di run itu.
-- Screenshot wilayah di laptop Pasha pada v1.9.1: 44% lebih cepat
-  dan 88% lebih kecil dari screenshot layar penuh.
+Uji ulang live state v1.9.6:
+
+| Pemeriksaan | Hasil | Waktu |
+|---|---|---|
+| Doctor | 10/10 | 2,19 detik |
+| Snapshot Explorer | 98 elemen UIA, settled, 19.343 B | 2,70 detik |
+| Snapshot Settings | 91 elemen, settled, 17.158 B | 2,81 detik |
+| Snapshot Notepad | 39 elemen, settled, 8.151 B | 2,47 detik |
+| Baca delta | 722 B | 2,35 detik |
+| Wait settle | attempts 2 | 0,39 detik |
+| OCR, tanpa daerah berubah | 0 elemen, alasan jelas | 1,34 detik |
+| Klik ref | lulus | 2,79 detik |
+| Snapshot lama | 409 stale_ref, nol klik | 0,92 detik |
+
+Sebelum payload dipangkas, snapshot Explorer 34.386 B dan
+delta 1.452 B. OCR region pertama 12,69 detik membaca 128
+elemen seisi jendela. Uji ulang tidak ada daerah berubah
+dan membaca 0 elemen. Kondisi berbeda, bukan klaim
+kecepatan murni.
+
+Benchmark pertama v1.9.6: 15 dari 16 lulus. Kegagalannya
+snapshot lama mengklik elemen lain, sudah diperbaiki dan
+terbukti stale_ref nol klik di uji ulang. Isi set_text sama
+persis di Windows, tapi API memberi verify_failed palsu,
+dua kali. Baca balik sekarang runtime id lebih dulu, lalu
+sidik jari, akhiran newline editor ditoleransi. Sudah
+diperbaiki di tes. Uji ulang Windows masih menunggu.
+
+Versi sebelumnya:
+
+- Klik teks OCR v1.9.2 naik dari 5/10 ke 8/10 ke 9/10 ke
+  10/10 percobaan pertama. Benchmark brutal: 13/15.
+- Screenshot wilayah v1.9.1: 44% lebih cepat dan 88%
+  lebih kecil dari screenshot penuh. GUI umum v1.9.1:
+  77 aksi dalam 89,2 detik. Drag 1,4 sampai 1,6 detik.
+- Benchmark 10 langkah v1.9.5: 10/10 di Windows asli.
+- Suite tes: v1.9.5 264 lulus, v1.9.6 352 lulus.
 
 ## Keamanan
 
 - Bind hanya ke Tailscale atau localhost. Jangan expose Avelo ke internet.
 - Semua endpoint butuh token. Aksi kontrol butuh session claim.
+- Request dari tailnet ditandatangani HMAC-SHA256. Client
+  resmi tidak mengirim token di kabel. Bearer hanya CLI
+  pemilik dari loopback. Signing bukan enkripsi payload,
+  itu tetap dari WireGuard Tailscale.
+- Di Windows, file lisensi, token master, dan salt perangkat
+  terenkripsi DPAPI untuk akun pemilik. Perubahan file inti
+  terdeteksi saat start dan di Doctor, fitur Pro dan mode
+  Bebas ditahan di build yang termodifikasi.
+- Belum ada tanda tangan Authenticode, dan source Python
+  terbaca. Reverse engineering masih mudah. Pertahanan Pro
+  tetap di server lisensi.
 - Satu laptop, satu session kontrol aktif.
 - Pairing sekali pakai dan berlaku 5 menit.
 - Pemilik bisa menghentikan Avelo kapan saja dari menu.
@@ -426,7 +513,7 @@ Detail: [SECURITY.md](SECURITY.md).
 - [CHANGELOG.md](CHANGELOG.md): perubahan tiap versi
 - [SECURITY.md](SECURITY.md): aturan token dan akses
 - [BUILD-RUNTIME.md](BUILD-RUNTIME.md): paket rilis
-- [RELEASE-NOTES-v1.9.5.md](RELEASE-NOTES-v1.9.5.md): rilis ini
+- [RELEASE-NOTES-v1.9.6.md](RELEASE-NOTES-v1.9.6.md): rilis ini
 - [Playbook/README.md](Playbook/README.md): playbook on-demand
 - [LICENSE](LICENSE): Apache License 2.0
 
@@ -452,3 +539,23 @@ Free Plan, Pro Plan, Team Plan. Pairing One Session or
 Permanent. Compact token-saving responses, dark customizable
 dashboard, audit export MD/CSV/PDF, Terms menu, local
 profiles, update check every 5 minutes by hash prefix.
+
+## v1.9.6
+
+Menu Keamanan: Ketat, Seimbang, dan Bebas tanpa filter
+konten untuk Pro Plan dan Team Plan, dengan peringatan
+risiko dan konfirmasi eksplisit. Indikator mode di header
+menu, dashboard pemilik, dan popup status agent.
+
+Menu patch development, hanya development: aktifkan
+`"dev_mode": true` di `app/config.json` (lihat
+`app/config.example.json`) atau `AVELO_DEV_MODE=1`, lalu menu
+menampilkan Unduh Patch Development. Menu mengambil
+prerelease GitHub terbaru dari yudhadevsec/avelo, menampilkan
+tag, ukuran, dan SHA256, minta konfirmasi sebelum unduh dan
+sebelum pasang, memverifikasi SHA256, dan menyiapkan patch di
+folder yang sama dengan config, lisensi, dan pairing
+dipertahankan. Stop, tutup menu, buka `Start.bat` lagi untuk
+menerapkan in-place. Tanpa dev_mode menu itu tidak ada.
+Build pertama berisi menu ini dipasang manual sekali. Patch
+berikutnya lewat menu.

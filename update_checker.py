@@ -9,8 +9,9 @@ Aturan keamanan:
 - Download diverifikasi SHA256 dari digest aset release.
   Tanpa digest, instalasi ditolak.
 - Instalasi hanya jalan dengan persetujuan pemilik yang eksplisit.
-  Versi baru dipasang ke folder baru di sebelah folder lama.
-  Folder lama tetap utuh sebagai rollback.
+  Update in-place di folder yang sama: staging tersembunyi,
+  diterapkan saat menu dibuka sesudah Stop, cadangan satu
+  zip untuk rollback. Tidak ada folder versi baru.
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ PRESERVED_FILES = (
     "token.txt", "config.json", "state.json", "pairing.json",
     "clients.json", "tasks.json", "permissions.json",
     "device-rules.json", "language.txt", "menu-mode.txt",
-    "update-cache.json", "license.json", "playbook-candidates.json",
+    "update-cache.json", "license.json", "license-salt.txt", "playbook-candidates.json",
     "learned-playbooks.json", "navigation-map.json",
     "agent.log", "audit.jsonl", "sessions.jsonl", "startup.log",
     "avelo.log", "profiles.json", "build-hash.txt",
@@ -72,6 +73,7 @@ MESSAGES = {
             "Download ditolak. SHA256 tidak cocok dengan digest release."),
         "not_approved": "Instalasi dibatalkan. Persetujuan pemilik belum diberikan.",
         "no_versions": "Tidak ada versi release yang bisa dipilih.",
+        "no_prerelease": "Belum ada patch development (prerelease) di GitHub.",
         "downgrade": "Peringatan downgrade: versi %s lebih lama dari %s.",
     },
     "en": {
@@ -99,6 +101,7 @@ MESSAGES = {
             "Download refused. The SHA256 does not match the release digest."),
         "not_approved": "Install cancelled. Owner approval was not given.",
         "no_versions": "No release version is available to choose.",
+        "no_prerelease": "No development patch (prerelease) on GitHub yet.",
         "downgrade": "Downgrade warning: version %s is older than %s.",
     },
 }
@@ -458,6 +461,92 @@ def list_versions(current_version: str, lang: str = "id",
             "has_token": settings["has_token"]}
 
 
+def fetch_checksum_sha256(asset: dict, config_file=None,
+                          opener=None, timeout: int = 30) -> str:
+    """SHA256 dari file checksum asset, untuk release tanpa digest."""
+    settings = github_settings(config_file)
+    use_api = bool(settings["token"] and asset.get("checksum_api_url"))
+    url = asset.get("checksum_api_url") if use_api else asset.get(
+        "checksum_url")
+    if not url:
+        return ""
+    headers = _headers(settings["token"])
+    if use_api:
+        headers["Accept"] = "application/octet-stream"
+    request = urllib.request.Request(url, headers=headers)
+    open_url = opener or (
+        lambda req: urllib.request.urlopen(req, timeout=timeout))
+    with open_url(request) as response:
+        text = response.read(65536).decode("utf-8", "replace")
+    name = str(asset.get("name") or "")
+    for line in text.splitlines():
+        match = re.search(r"\b([0-9a-fA-F]{64})\b", line)
+        if match and (not name or name in line or len(
+                text.strip().splitlines()) == 1):
+            return match.group(1).lower()
+    match = re.search(r"\b([0-9a-fA-F]{64})\b", text)
+    return match.group(1).lower() if match else ""
+
+
+def latest_prerelease(current_version: str, lang: str = "id",
+                      config_file=None, fetcher=None,
+                      checksum_fetcher=None) -> dict:
+    """Patch development terbaru dari channel prerelease GitHub.
+
+    Release stabil dan draft tidak pernah dipilih. Tanpa asset zip
+    atau tanpa SHA256 yang bisa diverifikasi, gagal jujur.
+    """
+    settings = github_settings(config_file)
+    try:
+        if fetcher is not None:
+            releases = fetcher(settings["repo"], settings["token"])
+        else:
+            releases = fetch_releases(settings["repo"],
+                                      settings["token"])
+    except urllib.error.HTTPError as exc:
+        key = ("token_rejected" if exc.code in (401, 403)
+               and settings["has_token"] else
+               "private_no_token" if exc.code in (401, 403, 404)
+               else "network")
+        return {"ok": False, "status": "error", "error_key": key,
+                "current_version": current_version,
+                "message": message(key, lang)}
+    except Exception:
+        return {"ok": False, "status": "error", "error_key": "network",
+                "current_version": current_version,
+                "message": message("network", lang)}
+    candidates = [item for item in releases or []
+                  if isinstance(item, dict) and item.get("prerelease")
+                  and not item.get("draft")]
+    candidates.sort(
+        key=lambda item: str(item.get("published_at") or ""),
+        reverse=True)
+    for release in candidates:
+        entry = version_entry(release, current_version)
+        if not entry or not entry.get("asset"):
+            continue
+        asset = entry["asset"]
+        if not asset.get("sha256") and asset.get("checksum_url"):
+            try:
+                fetch = checksum_fetcher or fetch_checksum_sha256
+                asset["sha256"] = fetch(asset)
+            except Exception:
+                asset["sha256"] = ""
+        if not asset.get("sha256"):
+            return {"ok": False, "status": "error",
+                    "error_key": "no_digest",
+                    "current_version": current_version,
+                    "message": message("no_digest", lang)}
+        entry["channel"] = "development"
+        return {"ok": True, "status": "ok",
+                "current_version": current_version,
+                "patch": entry, "repo": settings["repo"]}
+    return {"ok": False, "status": "error",
+            "error_key": "no_prerelease",
+            "current_version": current_version,
+            "message": message("no_prerelease", lang)}
+
+
 def select_asset(release: dict, version: str) -> Optional[dict]:
     assets = [item for item in release.get("assets") or []
               if isinstance(item, dict)]
@@ -473,6 +562,10 @@ def select_asset(release: dict, version: str) -> Optional[dict]:
                 name)
 
     chosen = sorted(zips, key=rank)[0]
+    checksum = next((item for item in assets
+                     if str(item.get("name") or "").lower().endswith(
+                         (".sha256", ".sha256.txt", "checksums.txt"))),
+                    None)
     digest = str(chosen.get("digest") or "").strip().lower()
     if digest.startswith("sha256:"):
         digest = digest[len("sha256:"):]
@@ -482,6 +575,10 @@ def select_asset(release: dict, version: str) -> Optional[dict]:
         "api_url": str(chosen.get("url") or ""),
         "size": int(chosen.get("size") or 0),
         "sha256": digest if re.fullmatch(r"[0-9a-f]{64}", digest) else "",
+        "checksum_name": str((checksum or {}).get("name") or ""),
+        "checksum_url": str((checksum or {}).get(
+            "browser_download_url") or ""),
+        "checksum_api_url": str((checksum or {}).get("url") or ""),
     }
 
 
@@ -771,101 +868,332 @@ def _safe_zip_members(archive: zipfile.ZipFile) -> list[str]:
     return names
 
 
+UPDATE_DIR_NAME = ".avelo-update"
+_OWNER_DIRS = ("custom-playbooks", "team-playbooks")
+_SKIP_DIRS = (UPDATE_DIR_NAME, "updates", "__pycache__")
+
+
+def install_root(current_dir: Path) -> Path:
+    """Folder instalasi: induk app/, atau folder itu sendiri."""
+    current = Path(current_dir).resolve()
+    if current.name == "app" and (current.parent / "Start.bat").exists():
+        return current.parent
+    return current
+
+
+def _is_owner_file(relative: str) -> bool:
+    parts = relative.replace("\\", "/").split("/")
+    if parts[0] in _SKIP_DIRS:
+        return True
+    if parts[0] in _OWNER_DIRS:
+        return True
+    if len(parts) >= 2 and parts[0] == "app" \
+            and parts[1] in _OWNER_DIRS:
+        return True
+    if len(parts) == 1 and parts[0] in PRESERVED_FILES:
+        return True
+    if len(parts) == 2 and parts[0] == "app" \
+            and parts[1] in PRESERVED_FILES:
+        return True
+    return False
+
+
+def _program_files(root: Path) -> list[str]:
+    out = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        if _is_owner_file(relative):
+            continue
+        if relative.endswith(".avelo-old"):
+            continue
+        out.append(relative)
+    return out
+
+
+def _extract_zip(zip_path: Path, staging: Path) -> list[str]:
+    with zipfile.ZipFile(zip_path) as archive:
+        names = _safe_zip_members(archive)
+        roots = {name.split("/")[0] for name in names}
+        strip_root = ""
+        if len(roots) == 1 and all("/" in name for name in names):
+            strip_root = roots.pop() + "/"
+        written = []
+        for name in names:
+            relative = name[len(strip_root):] if strip_root else name
+            if not relative or _is_owner_file(relative):
+                continue
+            destination = (staging / relative).resolve()
+            if staging.resolve() not in destination.parents:
+                raise ValueError("Isi zip tidak aman: %s" % name)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(name) as source, \
+                    destination.open("wb") as handle:
+                shutil.copyfileobj(source, handle, length=1024 * 1024)
+            written.append(relative)
+    return written
+
+
+def _valid_tree(tree: Path) -> bool:
+    if (tree / "app" / "agent.py").exists():
+        return (tree / "Start.bat").exists()
+    return (tree / "agent.py").exists() and (tree / "Start.bat").exists()
+
+
 def install_update(zip_path: Path, current_dir: Path, version: str,
                    approved: bool = False, expected_sha256: str = "",
                    lang: str = "id",
                    target_dir: Optional[Path] = None) -> dict:
-    """Pasang update ke folder baru. Folder lama jadi rollback.
+    """Siapkan update in-place di folder instalasi yang sama.
 
-    File lokal pemilik disalin ke folder baru supaya pairing dan
-    pengaturan tetap jalan. File lokal tidak pernah diambil dari
-    zip, walaupun zip berisi file dengan nama yang sama.
+    Zip diverifikasi, dibuka ke staging tersembunyi
+    .avelo-update, lalu penanda tertunda ditulis. File yang
+    sedang dipakai tidak disentuh. Pemilik Stop Avelo, membuka
+    menu lagi menerapkan update sebelum agent jalan. Tidak ada
+    folder Avelo-vX baru.
     """
     if not approved:
         raise UpdateError("not_approved", lang)
     zip_path = Path(zip_path)
-    current_dir = Path(current_dir).resolve()
+    root = Path(target_dir).resolve() if target_dir else \
+        install_root(current_dir)
     version = normalize_version(version)
     if expected_sha256:
         verify_sha256(zip_path, expected_sha256, lang)
-    target = Path(target_dir).resolve() if target_dir else (
-        current_dir.parent / ("Avelo-v%s" % version))
-    if target == current_dir:
-        raise ValueError("Folder tujuan tidak boleh folder yang sedang dipakai.")
-    if target.exists() and any(target.iterdir()):
-        raise ValueError(
-            "Folder tujuan sudah ada dan tidak kosong: %s" % target)
-    staging = target.with_name(target.name + ".installing")
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
+    update_dir = root / UPDATE_DIR_NAME
+    staging = update_dir / "staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
     try:
-        with zipfile.ZipFile(zip_path) as archive:
-            names = _safe_zip_members(archive)
-            # Zip dengan satu folder pembungkus dibuka satu tingkat.
-            roots = {name.split("/")[0] for name in names}
-            strip_root = ""
-            if len(roots) == 1 and all("/" in name for name in names):
-                strip_root = roots.pop() + "/"
-            for name in names:
-                relative = name[len(strip_root):] if strip_root else name
-                if not relative or Path(relative).name in PRESERVED_FILES \
-                        and "/" not in relative:
-                    continue
-                destination = (staging / relative).resolve()
-                if staging.resolve() not in destination.parents:
-                    raise ValueError("Isi zip tidak aman: %s" % name)
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(name) as source, \
-                        destination.open("wb") as handle:
-                    shutil.copyfileobj(source, handle, length=1024 * 1024)
-        app_dir = staging / "app" if (staging / "app" / "agent.py").exists() else staging
-        if not (app_dir / "agent.py").exists() or not (staging / "Start.bat").exists():
-            raise ValueError("Paket update tidak lengkap. agent.py atau Start.bat hilang.")
-        copied = []
-        # Custom dan team playbook pengguna ikut ke folder baru.
-        for folder in ("custom-playbooks", "team-playbooks"):
-            old_dir = current_dir / "app" / folder
-            if not old_dir.is_dir():
-                old_dir = current_dir / folder
-            if old_dir.is_dir():
-                new_dir = app_dir / folder
-                new_dir.mkdir(parents=True, exist_ok=True)
-                for item in old_dir.iterdir():
-                    if item.is_file():
-                        shutil.copy2(item, new_dir / item.name)
-                copied.append(folder + "/")
-        for name in PRESERVED_FILES:
-            source = current_dir / "app" / name
-            if not source.is_file():
-                source = current_dir / name
-            if source.is_file():
-                shutil.copy2(source, app_dir / name)
-                copied.append(name)
-                if os.name != "nt" and name in ("token.txt", "config.json"):
-                    try:
-                        (app_dir / name).chmod(0o600)
-                    except OSError:
-                        pass
-        if expected_sha256:
-            (app_dir / "build-hash.txt").write_text(
-                expected_sha256.strip().lower() + "\n", encoding="utf-8")
-        if target.exists():
-            target.rmdir()
-        staging.replace(target)
+        _extract_zip(zip_path, staging)
+        if not _valid_tree(staging):
+            raise ValueError(
+                "Paket update tidak lengkap. agent.py atau "
+                "Start.bat hilang.")
+        marker = {
+            "version": version,
+            "sha256": expected_sha256.strip().lower(),
+            "staged_at": datetime.now(timezone.utc).isoformat(),
+        }
+        (update_dir / "pending.json").write_text(
+            json.dumps(marker, indent=2) + "\n", encoding="utf-8")
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
+        (update_dir / "pending.json").unlink(missing_ok=True)
         raise
     return {
         "ok": True,
         "version": version,
-        "installed_to": str(target),
-        "rollback_folder": str(current_dir),
-        "preserved_files": copied,
+        "installed_to": str(root),
+        "pending_restart": True,
+        "rollback_backup": str(update_dir / "backup.zip"),
         "next_step": (
-            "Stop Avelo lama, lalu buka Start.bat di folder baru. "
-            "Folder lama tetap ada untuk rollback."
+            "Stop Avelo, tutup menu, lalu buka Start.bat lagi di "
+            "folder yang sama. Update diterapkan sebelum agent "
+            "jalan, lalu Start seperti biasa."
             if lang == "id" else
-            "Stop the old Avelo, then open Start.bat in the new folder. "
-            "The old folder stays for rollback."),
+            "Stop Avelo, close the menu, then open Start.bat again "
+            "in the same folder. The update applies before the "
+            "agent starts, then Start as usual."),
     }
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(
+            0x1000, False, pid)
+        if handle:
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _agent_running(root: Path) -> bool:
+    for candidate in (root / "app" / "agent.pid",
+                      root / "app" / "watchdog.pid",
+                      root / "agent.pid"):
+        try:
+            pid = int(candidate.read_text(
+                encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        if _pid_alive(pid):
+            return True
+    return False
+
+
+def _replace_file(source: Path, destination: Path) -> None:
+    """Ganti file, termasuk exe/dll yang sedang dipakai Windows.
+
+    File terkunci digeser jadi .avelo-old dulu, Windows
+    mengizinkan rename exe yang berjalan, lalu file baru masuk.
+    Sisa .avelo-old dibersihkan start berikutnya.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(source, destination)
+        return
+    except PermissionError:
+        pass
+    old = destination.with_name(destination.name + ".avelo-old")
+    old.unlink(missing_ok=True)
+    destination.replace(old)
+    shutil.copy2(source, destination)
+
+
+def _remove_file(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError:
+        old = path.with_name(path.name + ".avelo-old")
+        old.unlink(missing_ok=True)
+        path.replace(old)
+
+
+def _backup_current(root: Path, backup: Path) -> None:
+    temporary = backup.with_suffix(".zip.tmp")
+    with zipfile.ZipFile(temporary, "w",
+                         zipfile.ZIP_DEFLATED) as archive:
+        for relative in _program_files(root):
+            archive.write(root / relative, relative)
+    temporary.replace(backup)
+
+
+def _restore_backup(root: Path, backup: Path) -> None:
+    staging = root / UPDATE_DIR_NAME / "rollback-staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        names = _extract_zip(backup, staging)
+        for relative in names:
+            _replace_file(staging / relative, root / relative)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def apply_pending_update(current_dir: Path,
+                         lang: str = "id") -> dict:
+    """Terapkan update tertunda in-place sebelum agent jalan.
+
+    Agent masih jalan berarti ditunda jujur, penanda tetap ada.
+    Gagal di tengah berarti pulih dari cadangan satu zip dan
+    staging dibersihkan, instalasi lama tetap jalan.
+    """
+    root = install_root(current_dir)
+    update_dir = root / UPDATE_DIR_NAME
+    marker_path = update_dir / "pending.json"
+    staging = update_dir / "staging"
+    for old in root.rglob("*.avelo-old"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    if not marker_path.exists():
+        return {"ok": True, "applied": False}
+    try:
+        marker = json.loads(marker_path.read_text(
+            encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        marker = {}
+    if _agent_running(root):
+        return {"ok": False, "applied": False,
+                "deferred": True,
+                "version": marker.get("version") or "",
+                "message": (
+                    "Update tertunda. Stop Avelo dulu, tutup menu, "
+                    "lalu buka Start.bat lagi di folder yang sama."
+                    if lang == "id" else
+                    "Update pending. Stop Avelo first, close the "
+                    "menu, then open Start.bat again in the same "
+                    "folder.")}
+    if not _valid_tree(staging):
+        shutil.rmtree(staging, ignore_errors=True)
+        marker_path.unlink(missing_ok=True)
+        return {"ok": False, "applied": False,
+                "message": (
+                    "Paket update tertunda rusak dan dibersihkan. "
+                    "Instalasi sekarang tidak berubah."
+                    if lang == "id" else
+                    "The pending update package was damaged and "
+                    "cleaned up. The current install is unchanged.")}
+    backup = update_dir / "backup.zip"
+    try:
+        _backup_current(root, backup)
+        new_files = set(_program_files(staging))
+        for relative in sorted(new_files):
+            _replace_file(staging / relative, root / relative)
+        for relative in _program_files(root):
+            if relative not in new_files:
+                _remove_file(root / relative)
+        sha = str(marker.get("sha256") or "")
+        if sha:
+            app_dir = root / "app" if (root / "app").is_dir() else root
+            (app_dir / "build-hash.txt").write_text(
+                sha + "\n", encoding="utf-8")
+        (update_dir / "rollback.json").write_text(json.dumps({
+            "version": marker.get("version") or "",
+            "backup": "backup.zip",
+            "applied_at": datetime.now(timezone.utc).isoformat(),
+        }, indent=2) + "\n", encoding="utf-8")
+    except BaseException as exc:
+        try:
+            if backup.exists():
+                _restore_backup(root, backup)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+            marker_path.unlink(missing_ok=True)
+        return {"ok": False, "applied": False,
+                "rolled_back": True,
+                "message": (
+                    "Update gagal (%s). Versi sebelumnya dipulihkan, "
+                    "instalasi tetap jalan." % exc
+                    if lang == "id" else
+                    "Update failed (%s). The previous version was "
+                    "restored and the install still works." % exc)}
+    shutil.rmtree(staging, ignore_errors=True)
+    marker_path.unlink(missing_ok=True)
+    return {"ok": True, "applied": True,
+            "version": marker.get("version") or "",
+            "installed_to": str(root),
+            "message": (
+                "Update %s terpasang di folder yang sama. "
+                "Cadangan versi sebelumnya ada di %s."
+                % (marker.get("version") or "", backup)
+                if lang == "id" else
+                "Update %s installed in the same folder. The "
+                "previous version backup is at %s."
+                % (marker.get("version") or "", backup))}
+
+
+def rollback_update(current_dir: Path, lang: str = "id") -> dict:
+    """Pulihkan versi sebelumnya dari cadangan satu zip."""
+    root = install_root(current_dir)
+    update_dir = root / UPDATE_DIR_NAME
+    backup = update_dir / "backup.zip"
+    if _agent_running(root):
+        return {"ok": False, "message": (
+            "Stop Avelo dulu sebelum rollback."
+            if lang == "id" else
+            "Stop Avelo before rolling back.")}
+    if not backup.exists():
+        return {"ok": False, "message": (
+            "Belum ada cadangan rollback."
+            if lang == "id" else "No rollback backup yet.")}
+    _restore_backup(root, backup)
+    shutil.rmtree(update_dir / "staging", ignore_errors=True)
+    (update_dir / "pending.json").unlink(missing_ok=True)
+    return {"ok": True, "rolled_back": True,
+            "message": (
+                "Versi sebelumnya dipulihkan di folder yang sama."
+                if lang == "id" else
+                "The previous version was restored in the same "
+                "folder.")}

@@ -29,7 +29,11 @@ STRINGS = {
             "Jangan bagikan alamatnya ke internet publik."),
         "tasks": "Tugas aktif", "disabled": "dimatikan",
         "laptops": "Laptop", "this_laptop": "Laptop ini",
-        "account": "Account", "laptops_summary": "%d laptop, %d agent terhubung",
+        "account": "Account", "security": "Keamanan",
+        "agent_state": "Status agent",
+        "security_modes": {"strict": "Ketat", "balanced": "Seimbang",
+                           "free": "Bebas"},
+        "laptops_summary": "%d laptop, %d agent terhubung",
         "decision_done": "Keputusan tersimpan.",
         "decision_failed": "Keputusan gagal. Periksa token pemilik dan PIN.",
     },
@@ -51,7 +55,11 @@ STRINGS = {
             "Do not share its address on the public internet."),
         "tasks": "Active tasks", "disabled": "disabled",
         "laptops": "Laptops", "this_laptop": "This laptop",
-        "account": "Account", "laptops_summary": "%d laptop, %d agent connected",
+        "account": "Account", "security": "Security",
+        "agent_state": "Agent state",
+        "security_modes": {"strict": "Strict", "balanced": "Balanced",
+                           "free": "Free"},
+        "laptops_summary": "%d laptop, %d agent connected",
         "decision_done": "Decision saved.",
         "decision_failed": "Decision failed. Check the owner token and PIN.",
     },
@@ -273,6 +281,22 @@ def render_dashboard(data: dict, lang: str = "id",
                  % (tier, plan_line)) if plan_line else ""
     ram_chip = ('<span class="chip">%s</span>' % _esc(ram_line)
                 ) if ram_line else ""
+    security_mode = str(data.get("security_mode") or "").lower()
+    security_label = text["security_modes"].get(security_mode, "")
+    # Bebas mencolok merah bold selama filter konten mati.
+    security_chip = (
+        '<span class="chip security security-%s">%s: '
+        '<strong>%s</strong></span>' % (
+            security_mode, _esc(text["security"]),
+            _esc(security_label))) if security_label else ""
+    agent_state = data.get("agent_state") or {}
+    state_label = str(agent_state.get("state") or "")
+    state_detail = str(agent_state.get("detail") or "")
+    state_chip = (
+        '<span class="chip">%s: <strong>%s</strong>%s</span>' % (
+            _esc(text["agent_state"]), _esc(state_label),
+            (" - " + _esc(state_detail)) if state_detail else "")
+    ) if state_label else ""
     return """<!DOCTYPE html>
 <html lang="%s" data-theme="%s">
 <head>
@@ -299,6 +323,11 @@ border-radius:.6rem;padding:.45rem .8rem;color:var(--muted)}
 .plan-free{color:#f87171}
 .plan-pro{color:#a78bfa}
 .plan-team{color:#fb923c}
+.security{font-weight:700}
+.security-strict strong{color:#34d399}
+.security-balanced strong{color:#fbbf24}
+.security-free{border-color:var(--red)}
+.security-free strong{color:var(--red)}
 table{width:100%%;border-collapse:collapse;background:var(--panel);
 border:1px solid var(--line);border-radius:.8rem;overflow:hidden}
 th{text-align:left;color:var(--muted);font-weight:600;font-size:.85rem;
@@ -331,6 +360,8 @@ color:var(--muted)}
 <span class="chip">%s <strong>%s</strong></span>
 %s
 %s
+%s
+%s
 <span class="chip">%s: <strong>%s</strong></span>
 <span class="chip">%s: <strong>%s</strong></span>
 </div>
@@ -348,7 +379,7 @@ color:var(--muted)}
         _esc(text["title"]), notice_html,
         _esc(text["status"]), _esc(data.get("status") or "-"),
         _esc(text["version"]), _esc(data.get("version") or "-"),
-        plan_chip, ram_chip,
+        plan_chip, ram_chip, security_chip, state_chip,
         _esc(text["session"]), session_line,
         _esc(text["tasks"]), _esc(active_tasks),
         _esc(text["local_only"]),

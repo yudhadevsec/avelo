@@ -158,7 +158,49 @@ TOOLS = [
             "required": ["command"],
         },
     },
+    {
+        "name": "observe",
+        "description": "Live state: snapshot elemen ringkas atau delta. Screenshot jalan terakhir.",
+        "inputSchema": {"type": "object", "properties": {
+            "since": {"type": "integer"},
+            "sources": {"type": "string"},
+            "marks": {"type": "boolean"},
+            "max_depth": {"type": "integer", "minimum": 1, "maximum": 12},
+            "max_elements": {"type": "integer", "minimum": 1, "maximum": 2000}}},
+    },
+    {
+        "name": "act",
+        "description": "Aksi pada ref elemen live state dengan revalidasi snapshot.",
+        "inputSchema": {"type": "object", "properties": {
+            "snapshot_id": {"type": "integer"},
+            "ref": {"type": "string"},
+            "action": {"type": "string"},
+            "value": {"type": "string"},
+            "require_settled": {"type": "boolean"}},
+            "required": ["snapshot_id", "ref", "action"]},
+    },
+    {
+        "name": "wait_for",
+        "description": "Tunggu elemen, teks, jendela, atau layar settle.",
+        "inputSchema": {"type": "object", "properties": {
+            "condition": {"type": "object"},
+            "timeout_ms": {"type": "integer"},
+            "poll_ms": {"type": "integer"},
+            "sources": {"type": "string"}}},
+    },
+    {
+        "name": "avelo_agent_state",
+        "description": "Status agent: connecting, idle, working, waiting_approval, done, failed.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
+
+RESOURCES = [{
+    "uri": "avelo://state/current",
+    "name": "Avelo live state",
+    "description": "Snapshot live state terkini.",
+    "mimeType": "application/json",
+}]
 
 
 def make_client() -> AgentClient:
@@ -207,6 +249,31 @@ def call_tool(client: AgentClient, name: str, arguments: Optional[dict]) -> dict
                 label=str(args.get("label") or "batch"))
         if isinstance(result, dict) and "_context" not in result:
             result = avelo_core.compact_response(result)
+        return {"content": [{"type": "text",
+                             "text": json.dumps(result,
+                                                ensure_ascii=False)}]}
+    if name in {"observe", "act", "wait_for", "avelo_agent_state"}:
+        if name == "observe":
+            result = client.state(
+                since=args.get("since"),
+                sources=str(args.get("sources") or "uia"),
+                marks=bool(args.get("marks")),
+                max_depth=int(args.get("max_depth") or 8),
+                max_elements=int(args.get("max_elements") or 140))
+        elif name == "act":
+            result = client.state_act(
+                args.get("snapshot_id"), str(args.get("ref") or ""),
+                str(args.get("action") or ""),
+                value=args.get("value"),
+                require_settled=bool(args.get("require_settled", True)))
+        elif name == "wait_for":
+            result = client.state_wait(
+                condition=dict(args.get("condition") or {}),
+                timeout_ms=int(args.get("timeout_ms") or 10000),
+                poll_ms=int(args.get("poll_ms") or 250),
+                sources=str(args.get("sources") or "uia"))
+        else:
+            result = client.agent_state()
         return {"content": [{"type": "text",
                              "text": json.dumps(result,
                                                 ensure_ascii=False)}]}
@@ -266,13 +333,38 @@ def handle_message(client: AgentClient, message: dict) -> Optional[dict]:
     if method == "initialize":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "avelo", "version": "1.9.5"},
+            "capabilities": {"tools": {}, "resources": {}},
+            "serverInfo": {"name": "avelo", "version": "1.9.6"},
         }}
     if method == "notifications/initialized":
         return None
     if method == "ping":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+    if method == "resources/list":
+        return {"jsonrpc": "2.0", "id": msg_id,
+                "result": {"resources": RESOURCES}}
+    if method == "resources/read":
+        uri = str(params.get("uri") or "")
+        if uri != "avelo://state/current":
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {
+                "code": -32602,
+                "message": "Resource tidak dikenal: %s" % uri}}
+        allowed = os.environ.get("AVELO_ALLOWED_TOOLS", "")
+        verdict = safety.check_allowlist(
+            {"allowed_tools": allowed}, "tool", "observe")
+        if not verdict["allowed"]:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {
+                "code": -32603, "message": verdict["reason"]}}
+        try:
+            result = client.state()
+        except Exception as exc:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {
+                "code": -32603, "message": str(exc)[:1000]}}
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {
+            "contents": [{"uri": uri,
+                          "mimeType": "application/json",
+                          "text": json.dumps(result,
+                                             ensure_ascii=False)}]}}
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
     if method == "tools/call":

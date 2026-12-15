@@ -789,6 +789,23 @@ def _ocr_scale(width: int, height: int, query: str, tiled: bool) -> float:
     return 1.0
 
 
+def recognize_region_image(image: Any, offset_x: int = 0,
+                           offset_y: int = 0,
+                           recognizer=None) -> dict[str, Any]:
+    """OCR satu daerah, satu lintasan. Untuk live state.
+
+    Tanpa tiling, strip atas, dan varian cadangan. Jalur penuh
+    recognize_screen_image untuk cari teks tetap seperti semula.
+    Live state hanya butuh teks daerah berubah, cepat dan jujur.
+    """
+    recognizer = recognizer or recognize_png_bytes
+    width, height = int(image.width), int(image.height)
+    scale = 2.0 if width <= 900 and height <= 600 else 1.0
+    prepared = _image_variant(image, "normal", scale)
+    return recognizer(_png_bytes(prepared), offset_x=offset_x,
+                      offset_y=offset_y, scale=scale)
+
+
 def recognize_screen_image(image: Any, offset_x: int = 0, offset_y: int = 0,
                            query: str = "", exact: bool = False,
                            recognizer=None) -> tuple[dict[str, Any], dict[str, Any]]:

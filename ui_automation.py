@@ -58,7 +58,7 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
     # Never return password-like values. UIA IsPassword is passed through when known.
     if raw.get("is_password"):
         value = None
-    return {
+    out = {
         "id": str(raw.get("id") or _element_id(seed, index)),
         "name": name,
         "role": role,
@@ -75,6 +75,13 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         "window_title": str(raw.get("window_title") or ""),
         "source": str(raw.get("source") or "uia"),
     }
+    for key in ("is_password", "focused", "checked", "selected",
+                "elevated", "occluded", "patterns", "process"):
+        if raw.get(key) is not None:
+            out[key] = raw[key]
+    if out.get("is_password"):
+        out["value"] = None
+    return out
 
 
 def match_elements(elements: list[dict[str, Any]], query: dict[str, Any]) -> list[dict[str, Any]]:
@@ -129,6 +136,8 @@ _UIA_PREAMBLE = r"""
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+$script:ProcessCache=@{}
+$script:SkipOffscreen=$false
 function Convert-Element($el,$depth,$windowTitle){
   $r=$el.Current.BoundingRectangle
   $value=$null
@@ -140,6 +149,24 @@ function Convert-Element($el,$depth,$windowTitle){
   }catch{}
   $runtime=''
   try{$runtime=($el.GetRuntimeId() -join '.')}catch{}
+  $patterns=@()
+  foreach($pair in @(
+    @('click',[System.Windows.Automation.InvokePattern]::Pattern),
+    @('set_text',[System.Windows.Automation.ValuePattern]::Pattern),
+    @('toggle',[System.Windows.Automation.TogglePattern]::Pattern),
+    @('select',[System.Windows.Automation.SelectionItemPattern]::Pattern),
+    @('expand',[System.Windows.Automation.ExpandCollapsePattern]::Pattern),
+    @('scroll_to',[System.Windows.Automation.ScrollItemPattern]::Pattern))){
+    try{$pat=$null; if($el.TryGetCurrentPattern($pair[1],[ref]$pat)){$patterns+=$pair[0]}}catch{}
+  }
+  $checked=$null
+  try{$tp=$null; if($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$tp)){$checked=($tp.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On)}}catch{}
+  $selected=$null
+  try{$sp=$null; if($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$sp)){$selected=[bool]$sp.Current.IsSelected}}catch{}
+  $process=''
+  $pidKey=[string]$el.Current.ProcessId
+  if($script:ProcessCache.ContainsKey($pidKey)){$process=$script:ProcessCache[$pidKey]}
+  else{try{$process=[string](Get-Process -Id $el.Current.ProcessId -ErrorAction Stop).ProcessName}catch{}; $script:ProcessCache[$pidKey]=$process}
   [pscustomobject]@{
     name=[string]$el.Current.Name
     role=[string]$el.Current.ControlType.ProgrammaticName
@@ -155,15 +182,24 @@ function Convert-Element($el,$depth,$windowTitle){
     depth=[int]$depth
     window_title=[string]$windowTitle
     source='uia'
+    focused=[bool]$el.Current.HasKeyboardFocus
+    patterns=@($patterns)
+    checked=$checked
+    selected=$selected
+    process=$process
   }
 }
 function Walk-Element($el,$depth,$maxDepth,$maxElements,$windowTitle,$list){
   if($list.Count -ge $maxElements){return}
+  if($script:SkipOffscreen -and $depth -gt 1){
+    try{if([bool]$el.Current.IsOffscreen){return}}catch{}
+    try{$br=$el.Current.BoundingRectangle; if($br.Width -le 0 -or $br.Height -le 0){return}}catch{}
+  }
   $title=$windowTitle
   if($depth -eq 1 -and $el.Current.Name){$title=[string]$el.Current.Name}
   [void]$list.Add((Convert-Element $el $depth $title))
   if($depth -ge $maxDepth){return}
-  $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+  $walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker
   $child=$walker.GetFirstChild($el)
   while($null -ne $child -and $list.Count -lt $maxElements){
     Walk-Element $child ($depth+1) $maxDepth $maxElements $title $list
@@ -173,7 +209,7 @@ function Walk-Element($el,$depth,$maxDepth,$maxElements,$windowTitle,$list){
 """
 
 
-def uia_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = "") -> list[dict[str, Any]]:
+def uia_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = "", timeout: int = 20) -> list[dict[str, Any]]:
     if not IS_WINDOWS:
         raise RuntimeError("UI Automation hanya tersedia di Windows.")
     max_depth = max(1, min(12, int(max_depth)))
@@ -184,7 +220,7 @@ $maxDepth={max_depth}; $maxElements={max_elements}; $wanted={title_json}
 $root=[System.Windows.Automation.AutomationElement]::RootElement
 $list=New-Object System.Collections.ArrayList
 if($wanted){{
-  $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+  $walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker
   $child=$walker.GetFirstChild($root)
   while($null -ne $child -and $list.Count -lt $maxElements){{
     if(([string]$child.Current.Name).ToLower().Contains($wanted.ToLower())){{
@@ -197,7 +233,7 @@ if($wanted){{
 }}
 @($list) | ConvertTo-Json -Depth 6 -Compress
 """
-    data = _powershell_json(script, timeout=30)
+    data = _powershell_json(script, timeout=max(1, min(int(timeout), 60)))
     if data is None:
         return []
     if isinstance(data, dict):
@@ -213,18 +249,56 @@ def _uia_action(query: dict[str, Any], action: str, value: str = "") -> dict[str
 $payload={json.dumps(payload)} | ConvertFrom-Json
 $q=$payload.query
 $root=[System.Windows.Automation.AutomationElement]::RootElement
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class AveloFgAction {{
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}}
+"@
 $conditions=New-Object System.Collections.ArrayList
-if($q.automation_id){{[void]$conditions.Add((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,[string]$q.automation_id)))}}
-if($q.name){{[void]$conditions.Add((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty,[string]$q.name)))}}
+# Runtime id adalah identitas elemen. Kalau ada, jangan ikat
+# pencarian ke nama atau automation id yang bisa berubah,
+# itu yang membuat baca balik set_text tidak menemukan elemen.
+if(-not $q.runtime_id){{
+  if($q.automation_id){{[void]$conditions.Add((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,[string]$q.automation_id)))}}
+  if($q.name){{[void]$conditions.Add((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty,[string]$q.name)))}}
+}}
 $el=$null
 if($conditions.Count -eq 1){{$cond=$conditions[0]}}
 elseif($conditions.Count -gt 1){{$cond=New-Object System.Windows.Automation.AndCondition(,$conditions.ToArray([System.Windows.Automation.Condition]))}}
 else{{$cond=[System.Windows.Automation.Condition]::TrueCondition}}
-$found=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cond)
-foreach($candidate in $found){{
+# Cari di jendela foreground dulu, jauh lebih cepat dan tepat
+# daripada seluruh desktop. Root hanya cadangan bila kosong.
+$scope=$root
+try{{
+  $fgHwnd=[AveloFgAction]::GetForegroundWindow()
+  if($fgHwnd -ne [IntPtr]::Zero){{
+    $fgEl=[System.Windows.Automation.AutomationElement]::FromHandle($fgHwnd)
+    if($null -ne $fgEl){{$scope=$fgEl}}
+  }}
+}}catch{{}}
+$candidates=New-Object System.Collections.ArrayList
+[void]$candidates.Add($scope)
+foreach($item in $scope.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cond)){{[void]$candidates.Add($item)}}
+if($candidates.Count -le 1 -and $scope -ne $root){{
+  foreach($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cond)){{[void]$candidates.Add($item)}}
+}}
+foreach($candidate in $candidates){{
   $ok=$true
-  if($q.name_contains -and -not ([string]$candidate.Current.Name).ToLower().Contains(([string]$q.name_contains).ToLower())){{$ok=$false}}
-  if($q.role -and -not ([string]$candidate.Current.ControlType.ProgrammaticName).ToLower().Contains(([string]$q.role).ToLower())){{$ok=$false}}
+  if($q.runtime_id){{
+    try{{if((($candidate.GetRuntimeId()) -join '.') -ne [string]$q.runtime_id){{$ok=$false}}}}catch{{$ok=$false}}
+  }}else{{
+    if($q.name_contains -and -not ([string]$candidate.Current.Name).ToLower().Contains(([string]$q.name_contains).ToLower())){{$ok=$false}}
+    if($q.role -and -not ([string]$candidate.Current.ControlType.ProgrammaticName).ToLower().Contains(([string]$q.role).ToLower())){{$ok=$false}}
+    if($q.bounds){{
+      try{{
+        $br=$candidate.Current.BoundingRectangle
+        $cx=$br.Left + $br.Width/2; $cy=$br.Top + $br.Height/2
+        if($cx -lt ([double]$q.bounds.x - 8) -or $cx -gt ([double]$q.bounds.x + [double]$q.bounds.w + 8) -or $cy -lt ([double]$q.bounds.y - 8) -or $cy -gt ([double]$q.bounds.y + [double]$q.bounds.h + 8)){{$ok=$false}}
+      }}catch{{$ok=$false}}
+    }}
+  }}
   if($ok){{$el=$candidate;break}}
 }}
 if($null -eq $el){{throw 'Element tidak ditemukan'}}
@@ -239,10 +313,30 @@ if($payload.action -eq 'invoke'){{
   $pattern=$null
   if($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){{$pattern.SetValue([string]$payload.value)}}
   else{{throw 'Element tidak mendukung ValuePattern'}}
+}}elseif($payload.action -eq 'read_value'){{
+  # Baca saja, tanpa aksi. Nilai diambil Convert-Element di bawah,
+  # password tetap tidak pernah dibaca.
 }}elseif($payload.action -eq 'focus'){{
   $el.SetFocus()
+}}elseif($payload.action -eq 'toggle'){{
+  $pattern=$null
+  if($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){{$pattern.Toggle()}}
+  else{{throw 'Element tidak mendukung TogglePattern'}}
+}}elseif($payload.action -eq 'select'){{
+  $pattern=$null
+  if($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)){{$pattern.Select()}}
+  else{{throw 'Element tidak mendukung SelectionItemPattern'}}
+}}elseif($payload.action -eq 'scroll_to'){{
+  $pattern=$null
+  if($el.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern,[ref]$pattern)){{$pattern.ScrollIntoView()}}
+  else{{throw 'Element tidak mendukung ScrollItemPattern'}}
+}}elseif($payload.action -eq 'expand'){{
+  $pattern=$null
+  if($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)){{$pattern.Expand()}}
+  else{{throw 'Element tidak mendukung ExpandCollapsePattern'}}
 }}
-[pscustomobject]@{{ok=$true;action=[string]$payload.action;element=$before}} | ConvertTo-Json -Depth 6 -Compress
+$after=Convert-Element $el 0 ''
+[pscustomobject]@{{ok=$true;action=[string]$payload.action;element=$after;value=$after.value}} | ConvertTo-Json -Depth 6 -Compress
 """
     data = _powershell_json(script, timeout=30)
     if isinstance(data, dict) and isinstance(data.get("element"), dict):
@@ -250,7 +344,7 @@ if($payload.action -eq 'invoke'){{
     return data or {"ok": False}
 
 
-def win32_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = "") -> list[dict[str, Any]]:
+def win32_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = "", foreground: bool = False) -> list[dict[str, Any]]:
     if not IS_WINDOWS:
         raise RuntimeError("Win32 fallback hanya tersedia di Windows.")
     import ctypes
@@ -313,7 +407,11 @@ def win32_tree(max_depth: int = 6, max_elements: int = 500, window_title: str = 
         top.append(int(hwnd))
         return True
 
-    user32.EnumWindows(callback_type(top_callback), 0)
+    if foreground:
+        fg = int(user32.GetForegroundWindow() or 0)
+        top = [fg] if fg else []
+    else:
+        user32.EnumWindows(callback_type(top_callback), 0)
     for hwnd in top:
         title = text_of(hwnd)
         if wanted and wanted not in title.lower():
@@ -490,3 +588,184 @@ def wait_for_ui(
 
 def _safe_condition(condition: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in condition.items() if k not in {"value", "text"}}
+
+
+def element_action(query: dict[str, Any], action: str,
+                   value: str = "") -> dict[str, Any]:
+    """Aksi pola UIA: invoke, set_value, focus, toggle, select,
+    scroll_to, expand. Nilai password tidak pernah dikembalikan."""
+    return _uia_action(query, action, value)
+
+
+def read_element_value(query: dict[str, Any]) -> dict[str, Any]:
+    """Baca nilai elemen UIA tanpa mengubah apa pun.
+
+    Untuk verifikasi set_text sama persis. Password tidak dibaca.
+    """
+    return _uia_action(query, "read_value")
+
+
+def _role_key(role) -> str:
+    text = str(role or "").strip().lower()
+    return text.split(".", 1)[1] if text.startswith("controltype.") \
+        else text
+
+
+def _rect_of(element) -> dict:
+    rect = element.get("rect") or element.get("bounds") or {}
+    if "left" in rect:
+        return {"x": int(rect.get("left") or 0),
+                "y": int(rect.get("top") or 0),
+                "w": int(rect.get("width") or 0),
+                "h": int(rect.get("height") or 0)}
+    return {"x": int(rect.get("x") or 0), "y": int(rect.get("y") or 0),
+            "w": int(rect.get("w") or 0), "h": int(rect.get("h") or 0)}
+
+
+def match_readback_element(elements, element):
+    """Elemen yang sama di pohon segar untuk baca balik set_text.
+
+    Runtime id lebih dulu, itu identitas elemen. Cadangan sidik
+    jari nama, peran, bounds, dan judul jendela. Query exact
+    nama+runtime sekaligus rapuh: satu berubah, elemen hilang
+    dan verifikasi palsu. Itu bug Windows 15 Des 2026.
+    Kandidat ambigu berarti None, tidak ditebak.
+    """
+    elements = list(elements or [])
+    runtime_id = str(element.get("runtime_id") or "")
+    if runtime_id:
+        hits = [e for e in elements
+                if str(e.get("runtime_id") or "") == runtime_id]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            return None
+    automation_id = str(element.get("automation_id") or "")
+    if automation_id:
+        hits = [e for e in elements
+                if str(e.get("automation_id") or "") == automation_id
+                and _role_key(e.get("role")) ==
+                _role_key(element.get("role"))]
+        if len(hits) == 1:
+            return hits[0]
+    name = str(element.get("name") or "").strip().lower()
+    role = _role_key(element.get("role"))
+    bounds = _rect_of(element)
+    title = str(element.get("window_title") or "").strip().lower()
+    hits = []
+    for cand in elements:
+        if str(cand.get("name") or "").strip().lower() != name:
+            continue
+        if _role_key(cand.get("role")) != role:
+            continue
+        cand_title = str(cand.get("window_title") or "").strip().lower()
+        if title and cand_title and title != cand_title:
+            continue
+        rect = _rect_of(cand)
+        if bounds["w"] and bounds["h"] and rect["w"] and rect["h"]:
+            cx = rect["x"] + rect["w"] // 2
+            cy = rect["y"] + rect["h"] // 2
+            pad = 8
+            if not (bounds["x"] - pad <= cx <=
+                    bounds["x"] + bounds["w"] + pad and
+                    bounds["y"] - pad <= cy <=
+                    bounds["y"] + bounds["h"] + pad):
+                continue
+        hits.append(cand)
+    return hits[0] if len(hits) == 1 else None
+
+
+JUNK_WINDOW_NAMES = {
+    "syn zoom window", "program manager", "default ime",
+    "msctfime ui", "windows input experience",
+}
+JUNK_CLASS_NAMES = {"tooltips_class32", "ime", "msctfime ui"}
+
+
+def clean_live_elements(elements):
+    """Saring jendela sampah, tak terlihat, dan ukuran nol."""
+    out = []
+    for element in elements or []:
+        name = str(element.get("name") or "").strip().lower()
+        klass = str(element.get("class_name") or "").strip().lower()
+        rect = element.get("rect") or {}
+        width = int(rect.get("width") or 0)
+        height = int(rect.get("height") or 0)
+        if name in JUNK_WINDOW_NAMES or klass in JUNK_CLASS_NAMES:
+            continue
+        if not element.get("visible", True) \
+                and not element.get("focused"):
+            continue
+        if (not width or not height) and not element.get("focused"):
+            continue
+        out.append(element)
+    return out
+
+
+def _uia_foreground_tree(max_depth, max_elements, timeout=20):
+    """Pohon UIA jendela foreground saja, bukan semua jendela.
+
+    Jalan dari root semua jendela lambat, timeout, lalu jatuh ke
+    daftar win32. Itu bug uji Windows 15 Des 2026.
+    """
+    script = _UIA_PREAMBLE + f"""
+$script:SkipOffscreen=$true
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class AveloFg {{
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}}
+"@
+$hwnd=[AveloFg]::GetForegroundWindow()
+if($hwnd -eq [IntPtr]::Zero){{throw 'Tidak ada jendela foreground'}}
+$fg=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+if($null -eq $fg){{throw 'Foreground tidak terbaca UIA'}}
+$list=New-Object System.Collections.ArrayList
+Walk-Element $fg 1 {int(max_depth)} {int(max_elements)} ([string]$fg.Current.Name) $list
+@($list) | ConvertTo-Json -Depth 6 -Compress
+"""
+    data = _powershell_json(script, timeout=max(1, min(int(timeout), 60)))
+    if data is None:
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    return [normalize_element(item, i) for i, item in enumerate(data)]
+
+
+def live_tree(max_depth: int = 8, max_elements: int = 140,
+              timeout: int = 20) -> dict[str, Any]:
+    """Elemen jendela aktif untuk live state, timeout jelas.
+
+    Sumber utama pohon UI Automation jendela foreground.
+    Fallback win32 juga hanya jendela foreground dan anaknya,
+    bukan daftar semua jendela. Di luar Windows gagal jujur.
+    """
+    if not IS_WINDOWS:
+        raise RuntimeError(
+            "Live state UI Automation hanya tersedia di Windows.")
+    errors = []
+    try:
+        elements = clean_live_elements(_uia_foreground_tree(
+            max_depth, max_elements, timeout=timeout))
+        source = "uia"
+        if not elements:
+            raise RuntimeError("Pohon UIA foreground kosong")
+    except Exception as exc:
+        errors.append(str(exc)[:300])
+        elements = clean_live_elements(win32_tree(
+            max_depth, max_elements, "", foreground=True))
+        source = "win32"
+    window_el = next((e for e in elements if e.get("depth") == 1),
+                     elements[0] if elements else {})
+    window = {
+        "title": window_el.get("window_title")
+        or window_el.get("name") or "",
+        "process": window_el.get("process") or "",
+        "bounds": window_el.get("rect") or {},
+    }
+    result = {"ok": True, "source": source, "window": window,
+              "elements": elements, "count": len(elements)}
+    if errors:
+        result["fallback_reason"] = "; ".join(errors)
+    return result

@@ -31,8 +31,8 @@ def sample_ocr():
 
 
 def test_version_192():
-    assert agent.VERSION == "1.9.5"
-    assert agentctl.VERSION == "1.9.5"
+    assert agent.VERSION == "1.9.6"
+    assert agentctl.VERSION == "1.9.6"
 
 
 def test_ocr_parse_offset_and_scale():
@@ -815,6 +815,7 @@ def test_easy_and_advanced_menu_items(monkeypatch):
     easy = [label for label, _ in menu.menu_items("easy")]
     assert easy == ["Start", "Status", "Stop", "Pairing", "Guide",
                     "Dashboard Pemilik \u2605 PRO", "Lisensi",
+                    "Keamanan",
                     "Bahasa / Language", "Advanced Mode", "Profil",
                     "Agent Terhubung", "Syarat Penggunaan", "Help",
                     "Keluar"]

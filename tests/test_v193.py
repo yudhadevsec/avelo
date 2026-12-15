@@ -24,8 +24,8 @@ import verify
 
 
 def test_version_193():
-    assert agent.VERSION == "1.9.5"
-    assert agentctl.VERSION == "1.9.5"
+    assert agent.VERSION == "1.9.6"
+    assert agentctl.VERSION == "1.9.6"
 
 
 # --- Update checker ---
@@ -228,14 +228,20 @@ def test_update_install_needs_approval_and_keeps_rollback(tmp_path):
     result = update_checker.install_update(
         zip_path, current, "1.9.4", approved=True)
     installed = Path(result["installed_to"])
-    assert installed.name == "Avelo-v1.9.4"
+    # In-place: folder yang sama, tanpa folder versi baru.
+    assert installed == current.resolve()
+    assert result["pending_restart"] is True
+    assert not (tmp_path / "Avelo-v1.9.4").exists()
+    # Belum diterapkan sebelum restart menu.
+    assert (current / "agent.py").read_text() == 'VERSION = "1.9.3"\n'
+    applied = update_checker.apply_pending_update(current)
+    assert applied["applied"] is True
     assert (installed / "agent.py").read_text() == 'VERSION = "1.9.4"\n'
-    # Local owner files copied, zip token never wins.
+    # Local owner files kept, zip token never wins.
     assert (installed / "token.txt").read_text() == "owner-local-token"
     assert (installed / "config.json").exists()
-    # Old folder untouched for rollback.
-    assert (current / "agent.py").read_text() == 'VERSION = "1.9.3"\n'
-    assert result["rollback_folder"] == str(current.resolve())
+    # Rollback satu zip cadangan, bukan folder kedua.
+    assert Path(result["rollback_backup"]).exists()
 
 
 def test_update_install_refuses_traversal(tmp_path):
@@ -282,7 +288,7 @@ def test_menu_update_prompt_choices(monkeypatch):
 
 def test_release_workflow_exists():
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
-    assert '"v*"' in workflow
+    assert '"v[0-9]+.[0-9]+.[0-9]+"' in workflow
     assert "pytest" in workflow
     assert "build_playbook_catalog.py --check" in workflow
     assert "build_release.py" in workflow

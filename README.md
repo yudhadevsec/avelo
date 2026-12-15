@@ -74,7 +74,8 @@ agent. The owner can stop Avelo or rotate the token at any time.
   from the release notes, with Download, Later, and Skip this
   version. The SHA256
   digest is verified before install, install needs owner approval,
-  and the old folder stays for rollback
+  and updates apply in place in the same folder after Stop and
+  reopening the menu, with one backup zip for rollback
 - Application playbooks in the repo `Playbook/` folders, downloaded
   on demand per task and cached locally after SHA256 verification.
   The core package stays light and carries only the catalog
@@ -138,25 +139,31 @@ Explanations live in **Help**, before Exit:
  5. Guide
  6. Owner Dashboard \u2605 PRO
  7. License
- 8. Bahasa / Language
- 9. Advanced Mode
-10. Help
-11. Exit
+ 8. Security
+ 9. Bahasa / Language
+10. Advanced Mode
+11. Profile
+12. Connected Agents
+13. Terms of Service
+14. Help
+15. Exit
 
 If a permission request is waiting, Permission Requests appears
 in Easy Mode after Guide, before Owner Dashboard.
 
 Advanced Mode keeps items 1 to 5 the same, then Permission
-Requests, Permission Settings, Playbooks, Owner Dashboard,
-Check for Updates, License, Logs, Rotate Token,
-Bahasa / Language, Easy Mode, Help, and Exit last.
+Requests, Permission Settings, Security, Playbooks, Owner
+Dashboard, Check for Updates, Audit Report, License, Doctor,
+Emergency Stop, Logs, Rotate Token, Bahasa / Language,
+Easy Mode, Profile, Connected Agents, Terms of Service,
+Help, and Exit last.
 
 The header shows `Account: Free`, `Account: Pro` in bright
 purple, or `Account: Team` in bright orange. After activation,
 if the license server sends an owner name, Avelo greets that
 name by time of day, for example "Good morning, Yudha Pratama,
 ready to automate?" One line under the header shows connection,
-Permission Type, and pending requests.
+Permission Type, Security Mode, and pending requests.
 
 Pro items carry a bright purple \u2605 PRO label. The label
 disappears once the feature is active. Choosing one as Free
@@ -222,6 +229,30 @@ Warning: Always allow skips approval for this kind of action
 next time. The permanent choice also survives restarts.
 Revoke it in Permission Settings.
 Temporary permission lasts only while Avelo runs.
+
+## Security Mode
+
+Security Mode sets the screen content filter. It is separate
+from Access Level and Permission Type. Change it in the
+Security menu in Easy Mode or Advanced Mode. Balanced is
+the default.
+
+| Security Mode | Content filter | Plan |
+|---|---|---|
+| Strict | Full prompt injection filter | Every Plan |
+| Balanced | Basic filter with a warning | Every Plan |
+| Free | No Avelo content filter | Pro Plan and Team Plan |
+
+Free mode needs a risk warning screen and explicit
+confirmation. Full Access plus Free gets the strongest
+warning. The mode is stored in the local profile and
+survives updates. Dropping to Free Plan while in Free mode
+returns to Balanced automatically.
+
+Secret redaction, audit log, emergency stop, Access Level,
+and Permission Type stay on in every mode. Free mode does
+not raise permissions by itself. The connected agent policy
+still applies and cannot be turned off from this menu.
 Permanent permission is stored locally until revoked in
 Permission Settings. No one can approve their own request.
 
@@ -236,6 +267,23 @@ When every check passes, Guide shows Ready to set.
 
 In the menu, `[OK]` and Ready to set are bright green and bold,
 warnings are yellow and bold, and failed checks are bright red and bold.
+
+## Live State
+
+Live state reads screen structure first. Screenshot is the
+last path. A snapshot lists the active window and elements
+with a ref, role, name, bounds, and action patterns. A delta
+since the last snapshot sends only what changed. Actions use
+`snapshot_id` and `ref` and are revalidated before they run,
+so a changed element stops as `stale_ref` instead of a blind
+click. Password field values are never read.
+
+Recognition order: direct path, UI Automation, CDP
+Accessibility for an opt-in browser, OCR on changed regions,
+Set-of-Mark, then region and full screenshot. Live state is
+Pro Plan and Team Plan. Agent state is one language for the
+popup, dashboard, API, and MCP: connecting, idle, working,
+waiting_approval, done, failed.
 
 ## Detection and OCR
 
@@ -273,10 +321,14 @@ warns clearly before a downgrade, and asks y/N before download
 and again before install. An empty answer means No.
 Download verifies the SHA256 digest from the release before
 anything is installed. Install happens only after the owner says
-yes, into a new folder next to the old one. The old folder stays
-untouched for rollback, and local files such as pairing and
-settings are copied to the new folder. Stop the old Avelo, then
-open `Start.bat` in the new folder.
+yes, staged in a hidden `.avelo-update` folder inside the same
+install folder. Stop Avelo, close the menu, and open `Start.bat`
+again in the same folder: the update applies in place before the
+agent starts. No new version folder. Config, license, pairing,
+and owner data are never overwritten. The previous version is
+kept as one backup zip at `.avelo-update/backup.zip` for
+rollback. If the agent is still running, applying is deferred
+with a clear message.
 
 While the repo is private, the check needs a read only
 GitHub token from `AVELO_GITHUB_TOKEN` or the local update config
@@ -403,28 +455,65 @@ Permission Type still apply in the agent. The adapter never prints the token.
 
 ![Avelo performance chart](assets/avelo-performance.png)
 
-Measured on real Windows laptops, 13 December 2026. Manual GUI and
-OCR clicks, no console or inspect, no settings changed. OCR language
-en-GB and en-US. Honest numbers, including failures:
+Measured on a real Windows laptop, DESKTOP-3BNK6TC,
+15 December 2026. Honest numbers, including failures.
+Every version gets this chart, regenerated by
+`scripts/benchmark_chart.py` from measured data only.
 
-- OCR text click on Yudha's laptop: 10 of 10 targets on the first
-  attempt, OCR language en-GB. Earlier runs on the same path scored
-  8 of 10, then 9 of 10, before the final fixes. The first run on
-  Pasha's laptop scored 5 of 10, which drove those fixes.
-- Brutal benchmark on Yudha's laptop, a different flow across
-  Explorer and Chrome and Firefox: 13 of 15 visible OCR text clicks
-  on the first attempt. The two misses were the short word Yes,
-  not found, and a second View read as part of a phrase.
-  The run stopped early when the service restarted, so Settings,
-  Control Panel, Notepad, Calculator, and a clean session release
-  were not tested in that run.
-- Region screenshot on Pasha's laptop in v1.9.1: 44% faster and
-  88% smaller than a full screen screenshot.
+v1.9.6 live state retest:
+
+| Check | Result | Time |
+|---|---|---|
+| Doctor | 10/10 | 2.19 s |
+| Snapshot Explorer | 98 UIA elements, settled, 19,343 B | 2.70 s |
+| Snapshot Settings | 91 elements, settled, 17,158 B | 2.81 s |
+| Snapshot Notepad | 39 elements, settled, 8,151 B | 2.47 s |
+| Delta read | 722 B | 2.35 s |
+| Wait settle | attempts 2 | 0.39 s |
+| OCR, no changed region | 0 elements, note given | 1.34 s |
+| Click ref | passed | 2.79 s |
+| Old snapshot | 409 stale_ref, zero clicks | 0.92 s |
+
+Before the payload fixes, the Explorer snapshot was
+34,386 B and the delta 1,452 B. OCR region first took
+12.69 s reading 128 elements across the window. The retest
+had no changed region and read 0 elements. Different
+conditions, not a pure speed claim.
+
+First v1.9.6 benchmark: 15 of 16 passed. The failure was
+an old snapshot clicking another element, since fixed and
+proven stale_ref with zero clicks in the retest. set_text
+content matched exactly on Windows, but the API gave a
+false verify_failed, twice. Readback now finds the element
+by runtime id first, then fingerprint, and tolerates editor
+trailing newlines. Fixed in tests. A Windows retest of that
+last fix is still pending.
+
+Earlier versions:
+
+- OCR text click v1.9.2 rose from 5/10 to 8/10 to 9/10 to
+  10/10 first attempt. Brutal benchmark: 13/15.
+- Region screenshot v1.9.1: 44% faster and 88% smaller
+  than a full screenshot. General GUI v1.9.1: 77 actions
+  in 89.2 s. Drag 1.4 to 1.6 s.
+- 10-step benchmark v1.9.5: 10/10 on real Windows.
+- Test suite: v1.9.5 264 passed, v1.9.6 352 passed.
 
 ## Security
 
 - Bind only to Tailscale or localhost. Never expose Avelo to the internet.
 - Every endpoint needs a token. Control actions need a session claim.
+- Tailnet requests are signed with HMAC-SHA256. The official
+  client never sends the token on the wire. Bearer is loopback
+  owner CLI only. Signing is not payload encryption, that still
+  comes from Tailscale WireGuard.
+- On Windows, the licence file, master token, and device salt
+  are DPAPI-encrypted for the owner account. Core file changes
+  are detected at start and in Doctor, and Pro features and
+  Free security mode are held on a modified build.
+- No Authenticode signing yet, and the Python source is
+  readable. Reverse engineering is still easy. Pro defence
+  stays on the licence server.
 - One laptop, one active control session.
 - Pairing is single use and valid for 5 minutes.
 - The owner can stop Avelo at any time from the menu.
@@ -442,7 +531,7 @@ Detail: [SECURITY.md](SECURITY.md).
 - [CHANGELOG.md](CHANGELOG.md): changes per version
 - [SECURITY.md](SECURITY.md): token and access rules
 - [BUILD-RUNTIME.md](BUILD-RUNTIME.md): release package
-- [RELEASE-NOTES-v1.9.5.md](RELEASE-NOTES-v1.9.5.md): this release
+- [RELEASE-NOTES-v1.9.6.md](RELEASE-NOTES-v1.9.6.md): this release
 - [Playbook/README.md](Playbook/README.md): on demand playbooks
 - [LICENSE](LICENSE): Apache License 2.0
 
@@ -468,3 +557,22 @@ Free Plan, Pro Plan, Team Plan. Pairing One Session or
 Permanent. Compact token-saving responses, dark customizable
 dashboard, audit export MD/CSV/PDF, Terms menu, local
 profiles, update check every 5 minutes by hash prefix.
+
+## v1.9.6
+
+Security menu: Strict, Balanced, and Free with no content
+filter for Pro Plan and Team Plan, with a risk warning and
+explicit confirmation. Mode indicator in the menu header,
+owner dashboard, and agent status popup.
+
+Development patch menu, development only: set `"dev_mode": true`
+in `app/config.json` (see `app/config.example.json`) or
+`AVELO_DEV_MODE=1`, then the menu shows Download Development
+Patch. It takes the newest GitHub prerelease from
+yudhadevsec/avelo, shows tag, size, and SHA256, asks before
+download and before install, verifies SHA256, and stages the
+patch in the same folder keeping config, license, and pairing.
+Stop, close the menu, and reopen `Start.bat` to apply it in
+place. Without dev_mode the menu item
+does not exist. The first build with this menu is installed
+manually once. Later patches come through the menu.

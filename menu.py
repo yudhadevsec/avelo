@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import agentctl
 import avelo_core
+import crypto_hardening
 import i18n
 import license_client
 from i18n import t
@@ -79,6 +80,16 @@ def mode_label_colored(mode):
     key = str(mode or "balanced").lower()
     color = {"strict": GREEN, "balanced": YELLOW, "free": RED}.get(key, YELLOW)
     return agentctl.color_text(agentctl.mode_label(key), color)
+
+
+def security_label_colored(mode):
+    """Mode Keamanan berwarna bold: Ketat hijau, Seimbang kuning,
+    Bebas merah mencolok selama filter konten mati."""
+    key = str(mode or "balanced").lower()
+    color = {"strict": GREEN, "balanced": YELLOW, "free": RED}.get(
+        key, YELLOW)
+    return agentctl.color_text(
+        avelo_core.security_mode_label(key, i18n.language()), color)
 
 
 _GREETINGS = {
@@ -224,7 +235,25 @@ def set_menu_mode(mode):
     return mode
 
 
-def menu_items(mode=None, pending=0, features=None):
+def dev_mode(config_file=None):
+    """Menu patch development hanya untuk pemilik yang mengaktifkan.
+
+    Aktif bila env AVELO_DEV_MODE=1 atau "dev_mode": true di
+    app/config.json. Tanpa itu menu tidak tampil sama sekali.
+    """
+    if os.environ.get("AVELO_DEV_MODE") == "1":
+        return True
+    path = Path(config_file) if config_file else (
+        Path(__file__).resolve().parent / "config.json")
+    try:
+        import json as _json
+        data = _json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("dev_mode") is True
+
+
+def menu_items(mode=None, pending=0, features=None, dev=None):
     """Menu ringkas tanpa deskripsi. Penjelasan ada di Help.
 
     1-5 sama di kedua mode. Help sebelum Keluar, Keluar terakhir.
@@ -239,9 +268,12 @@ def menu_items(mode=None, pending=0, features=None):
         items += [
             (t("approvals"), "approvals"),
             (t("settings"), "settings"),
+            (t("security"), "security"),
             (t("playbooks"), "playbooks"),
             (pro_label(t("dashboard"), "dashboard", features), "dashboard"),
             (pro_label(t("updates"), "priority_update", features), "updates"),
+            *([(t("dev_patch"), "dev_patch")]
+              if (dev_mode() if dev is None else dev) else []),
             (pro_label(t("audit_report"), "full_access_audit", features),
              "audit"),
             (t("license"), "license"),
@@ -258,6 +290,9 @@ def menu_items(mode=None, pending=0, features=None):
         items.append((pro_label(t("dashboard"), "dashboard", features),
                       "dashboard"))
         items.append((t("license"), "license"))
+        items.append((t("security"), "security"))
+        if dev_mode() if dev is None else dev:
+            items.append((t("dev_patch"), "dev_patch"))
         items.append(("Bahasa / Language", "language"))
         items.append(("Advanced Mode", "advanced"))
     items.append((t("profile"), "profile"))
@@ -273,8 +308,10 @@ MENU_DESCRIPTIONS = {
     "start": "desc_start", "status": "desc_status",
     "stop": "desc_stop", "pairing": "desc_pairing",
     "guide": "desc_guide", "approvals": "desc_approvals",
-    "settings": "desc_settings", "playbooks": "desc_playbooks",
+    "settings": "desc_settings", "security": "desc_security",
+    "playbooks": "desc_playbooks",
     "dashboard": "desc_dashboard", "updates": "desc_updates",
+    "dev_patch": "desc_dev_patch",
     "audit": "desc_audit",
     "license": "desc_license", "language": "desc_language",
     "easy": "desc_easy", "advanced": "desc_advanced",
@@ -291,17 +328,18 @@ def menu_description(action):
 
 
 # Kategori menu utama. Nomor pilihan tidak berubah; kategori
-# hanya judul kelompok di atas itemnya, supaya menu 1-23 enak
+# hanya judul kelompok di atas itemnya, supaya menu 1-24 enak
 # dikelola dan tidak jadi satu daftar panjang tanpa arah.
 MENU_CATEGORIES = {
     "advanced": [
         ("menu_cat_main",
          {"start", "status", "stop", "pairing", "guide"}),
         ("menu_cat_work",
-         {"approvals", "settings", "playbooks", "dashboard"}),
+         {"approvals", "settings", "security", "playbooks",
+          "dashboard"}),
         ("menu_cat_account",
-         {"updates", "audit", "license", "doctor", "emergency",
-          "logs", "rotate"}),
+         {"updates", "dev_patch", "audit", "license", "doctor",
+          "emergency", "logs", "rotate"}),
         ("menu_cat_more",
          {"language", "easy", "advanced", "profile", "agents",
           "terms", "help", "exit"}),
@@ -310,7 +348,8 @@ MENU_CATEGORIES = {
         ("menu_cat_main",
          {"start", "status", "stop", "pairing", "guide"}),
         ("menu_cat_work_account",
-         {"approvals", "dashboard", "license"}),
+         {"approvals", "dashboard", "license", "security",
+          "dev_patch"}),
         ("menu_cat_more",
          {"language", "easy", "advanced", "profile", "agents",
           "terms", "help", "exit"}),
@@ -356,7 +395,7 @@ def print_menu_items(items, mode=None):
 
 HELP_ORDER = [
     "start", "status", "stop", "pairing", "guide", "approvals",
-    "settings", "playbooks", "dashboard", "updates", "audit",
+    "settings", "security", "playbooks", "dashboard", "updates", "audit",
     "license", "doctor", "emergency",
     "logs", "rotate", "language", "easy", "advanced", "help", "exit",
 ]
@@ -372,9 +411,11 @@ HELP_GROUPS = [
     ("help_group_basic",
      ["start", "status", "stop", "pairing", "guide"]),
     ("help_group_permission",
-     ["approvals", "settings", "playbooks", "dashboard"]),
+     ["approvals", "settings", "security", "playbooks",
+      "dashboard"]),
     ("help_group_more",
-     ["updates", "audit", "license", "doctor", "emergency", "logs",
+     ["updates", "dev_patch", "audit", "license", "doctor",
+      "emergency", "logs",
       "rotate", "language", "easy", "advanced", "profile",
       "agents", "terms", "help", "exit"]),
 ]
@@ -408,13 +449,18 @@ def help_blocks(features=None, width=None, is_tty=None):
         width = shutil.get_terminal_size((88, 24)).columns
     width = max(72, min(int(width), 100))
     labels = dict(HELP_LABELS)
-    for action in ("approvals", "settings", "playbooks", "dashboard",
+    for action in ("approvals", "settings", "security", "playbooks",
+                   "dashboard",
                    "updates", "license", "doctor", "emergency",
                    "profile", "agents", "terms", "help", "exit"):
         labels[action] = t(action)
     labels["audit"] = t("audit_report")
+    labels["dev_patch"] = t("dev_patch")
     blocks = [[t("help_intro"), ""]]
-    for group_key, actions in HELP_GROUPS:
+    groups = [(key, [a for a in actions
+                      if a != "dev_patch" or dev_mode()])
+              for key, actions in HELP_GROUPS]
+    for group_key, actions in groups:
         heading = [t(group_key), "-" * len(t(group_key))]
         for index, action in enumerate(actions):
             label = labels[action]
@@ -433,7 +479,9 @@ def help_blocks(features=None, width=None, is_tty=None):
     notes = [("Pairing", t("help_pairing")),
              ("Full Access", t("warn_full_access")),
              ("Always Allow", t("warn_always_allow")),
+             (t("security"), t("help_security")),
              ("Account", t("help_account")),
+             ("Update", t("help_update")),
              ("Error", t("help_next"))]
     for index, (label, text) in enumerate(notes):
         row = _help_row(label, text, width)
@@ -844,13 +892,21 @@ def show_header():
         print(t("port_other") % info["port"])
     if emergency_active():
         print(agentctl.color_text(t("emergency_active_header"), RED))
+    integrity_modified = crypto_hardening.integrity_status(
+        Path(__file__).resolve().parent).get("modified")
+    if integrity_modified:
+        print(agentctl.color_text(
+            t("integrity_modified_header"), RED))
     ready = info["status"] == "RUNNING"
     connection = agentctl.color_text(
         t("connection_ready") if ready else t("connection_waiting"),
         GREEN if ready else YELLOW)
-    print("%s \u2022 %s: %s \u2022 %s: %s" % (
+    security = avelo_core.effective_security_mode(
+        license_info.get("tier"))
+    print("%s \u2022 %s: %s \u2022 %s: %s \u2022 %s: %s" % (
         connection, t("permission_summary"),
         mode_label_colored(info.get("mode")),
+        t("security"), security_label_colored(security["mode"]),
         t("pending_summary"), pending))
     print()
     items = menu_items(mode, pending,
@@ -867,6 +923,8 @@ def show_header():
     if (info.get("probe") or {}).get("state") == "other":
         header_lines += 1
     if emergency_active():
+        header_lines += 1
+    if integrity_modified:
         header_lines += 1
     info["header_lines"] = header_lines
     info["menu_mode"] = mode
@@ -1080,6 +1138,97 @@ def do_settings(input_fn=None, stack=None):
             print(t("invalid"))
 
 
+def _full_access_active(profile_path=None):
+    """True bila ada client Full Access atau profil Full Access."""
+    try:
+        if avelo_core.active_profile(profile_path).get("role") == "owner":
+            return True
+    except Exception:
+        pass
+    try:
+        return any(client.get("role") == "owner"
+                   and not client.get("disabled")
+                   for client in agentctl.client_roles())
+    except Exception:
+        return False
+
+
+def do_security(input_fn=None, stack=None, tier=None, profile_path=None):
+    """Menu Keamanan: Ketat, Seimbang, Bebas Pro/Team.
+
+    Bebas tanpa filter konten hanya Pro/Team, dengan layar
+    peringatan dan konfirmasi y/N. Kosong berarti batal.
+    """
+    input_fn = input_fn or input
+    stack = (stack or NavStack()).push(t("security"))
+    while True:
+        print_nav(stack)
+        info = license_client.status()
+        tier_key = str(tier or info.get("tier") or "free").lower()
+        state = avelo_core.effective_security_mode(
+            tier_key, path=profile_path)
+        if state["reset_to_balanced"]:
+            print(t("security_reset_free"))
+            agentctl.audit_local(
+                "security_mode.reset",
+                "mode=balanced reason=tier_free via=menu")
+        print("%s: %s" % (t("security_current"),
+                          security_label_colored(state["mode"])))
+        print()
+        print(" 1.", agentctl.color_text(t("security_strict"), GREEN))
+        print(" 2.", agentctl.color_text(t("security_balanced"), YELLOW))
+        free_label = t("security_free")
+        if tier_key not in ("pro", "team"):
+            free_label = pro_label(free_label, "ocr",
+                                   info.get("features"))
+        print(" 3.", agentctl.color_text(free_label, RED))
+        print(" 0.", t("back"))
+        if state["team_locked"]:
+            print(t("security_team_locked"))
+        choice = input_fn(t("choose_0_3")).strip()
+        print()
+        if choice == "0":
+            stack.pop()
+            return 0
+        mode = {"1": "strict", "2": "balanced",
+                "3": "free"}.get(choice)
+        if not mode:
+            print(t("invalid"))
+            continue
+        confirmed = False
+        if mode == "free":
+            if tier_key not in ("pro", "team"):
+                print(pro_badge(), t("security_free_locked"))
+                next_step("pro_activate")
+                continue
+            print_warning("security_warn_free")
+            if _full_access_active(profile_path):
+                print_warning("security_warn_full_access")
+            confirmed = confirm_yes_no(t("security_free_q"), input_fn)
+            if not confirmed:
+                print(t("cancelled"))
+                continue
+        try:
+            result = avelo_core.set_security_mode(
+                mode, tier=tier_key, confirmed=confirmed,
+                path=profile_path)
+        except ValueError as exc:
+            if str(exc) == "security_mode_team_locked":
+                print(t("security_team_locked"))
+            elif str(exc) == "security_mode_pro_required":
+                print(pro_badge(), t("security_free_locked"))
+                next_step("pro_activate")
+            else:
+                print(t("invalid"))
+            continue
+        agentctl.audit_local(
+            "security_mode.change",
+            "mode=%s previous=%s tier=%s via=menu" % (
+                result["mode"], result["previous"], tier_key))
+        print(t("security_saved") % avelo_core.security_mode_label(
+            result["mode"], i18n.language()))
+
+
 def do_approvals(input_fn=None, stack=None):
     input_fn = input_fn or input
     stack = (stack or NavStack()).push(t("approvals"))
@@ -1148,8 +1297,9 @@ def do_version_switch(lister=None, downloader=None, installer=None,
 
     Konfirmasi y/N sebelum download dan sebelum pasang.
     Downgrade diberi peringatan jelas. Download diverifikasi
-    SHA256 oleh update_checker, pasang ke folder baru, folder
-    sekarang tetap ada untuk rollback. Batal di tingkat mana pun
+    SHA256 oleh update_checker, disiapkan in-place di folder
+    yang sama dan diterapkan sesudah Stop dan buka menu lagi.
+    Batal di tingkat mana pun
     kembali ke daftar versi yang sama, konteks tidak hilang.
     """
     import update_checker
@@ -1257,6 +1407,85 @@ def do_version_switch(lister=None, downloader=None, installer=None,
             print(" 0.", t("back"))
             input_fn(t("choose_0_4_plain"))
             return 0
+    finally:
+        stack.pop()
+
+
+def do_dev_patch(checker=None, downloader=None, installer=None,
+                 input_fn=None, stack=None, current_dir=None):
+    """Unduh patch prerelease development, hanya mode development.
+
+    Konfirmasi pemilik sebelum unduh dan sebelum pasang. SHA256
+    diverifikasi update_checker. Patch disiapkan in-place di
+    folder yang sama, config, lisensi, pairing, dan data pemilik
+    dipertahankan, cadangan satu zip untuk rollback. Pemilik
+    Stop lalu buka menu lagi untuk menerapkan. Restart tidak
+    dipaksa.
+    """
+    import update_checker
+    input_fn = input_fn or input
+    lang = i18n.language()
+    stack = (stack or NavStack()).push(t("dev_patch_title"))
+    try:
+        print_nav(stack)
+        print(t("dev_patch_note"))
+        print(t("update_current_version") % agentctl.VERSION)
+        try:
+            check = checker or update_checker.latest_prerelease
+            result = run_with_loading(
+                t("loading_update"),
+                lambda: check(agentctl.VERSION, lang=lang))
+        except Exception as exc:
+            print(t("dev_patch_failed") % exc)
+            return 1
+        if not result.get("ok"):
+            print(result.get("message") or t("dev_patch_failed") % "")
+            return 1
+        patch = result.get("patch") or {}
+        asset = patch.get("asset") or {}
+        tag = str(patch.get("tag") or patch.get("version") or "")
+        print()
+        print("%s: %s" % (t("dev_patch_tag"), tag))
+        print("%s: %s byte" % (t("dev_patch_size"),
+                               asset.get("size") or 0))
+        print("SHA256: %s" % (asset.get("sha256") or "-"))
+        for line in patch.get("summary_lines") or []:
+            print("-", line)
+        if not confirm_yes_no(t("dev_patch_download_q") % tag,
+                              input_fn):
+            print(t("cancelled"))
+            return 0
+        base = Path(current_dir) if current_dir else (
+            Path(__file__).resolve().parent)
+        try:
+            download = downloader or update_checker.download_asset
+            downloaded = run_with_loading(
+                t("loading_download"),
+                lambda: download(asset, base / "updates", lang=lang))
+        except Exception as exc:
+            print(t("dev_patch_failed") % exc)
+            return 1
+        if not confirm_yes_no(t("dev_patch_install_q") % tag,
+                              input_fn):
+            print(t("cancelled"))
+            return 0
+        try:
+            install = installer or update_checker.install_update
+            installed = run_with_loading(
+                t("loading_install"),
+                lambda: install(
+                    Path(downloaded["path"]), base,
+                    patch.get("version") or tag,
+                    approved=True,
+                    expected_sha256=asset.get("sha256") or "",
+                    lang=lang))
+        except Exception as exc:
+            print(t("dev_patch_failed") % exc)
+            return 1
+        print(t("dev_patch_installed") % installed.get("installed_to"))
+        print(t("dev_patch_next"))
+        print(t("done") + ".")
+        return 0
     finally:
         stack.pop()
 
@@ -2081,6 +2310,16 @@ _CAPTURE_ACTIONS = {"start", "status", "stop", "logs", "dashboard",
 
 
 def main():
+    # Update tertunda diterapkan in-place sebelum agent jalan.
+    # Agent masih jalan berarti ditunda dengan pesan jelas.
+    try:
+        import update_checker
+        applied = update_checker.apply_pending_update(
+            Path(__file__).resolve().parent, lang=i18n.language())
+        if applied.get("message"):
+            print(applied["message"])
+    except Exception as exc:
+        print(t("update_failed") % exc)
     # Splash 2-3 detik, lalu menu muncul sendiri tanpa Enter.
     show_intro()
     agentctl.init_config()
@@ -2144,6 +2383,8 @@ def main():
                 exit_result = result
             elif action == "settings":
                 do_settings(stack=stack)
+            elif action == "security":
+                do_security(stack=stack)
             elif action == "approvals":
                 do_approvals(stack=stack)
             elif action == "language":
@@ -2153,6 +2394,8 @@ def main():
             elif action == "updates":
                 if require_pro("priority_update"):
                     do_updates(force=True, stack=stack)
+            elif action == "dev_patch":
+                do_dev_patch(stack=stack)
             elif action == "playbooks":
                 do_playbooks(stack=stack)
             elif action == "dashboard":

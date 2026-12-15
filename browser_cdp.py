@@ -4,9 +4,11 @@ Hanya localhost. Avelo tidak membuka port publik dan tidak mengubah
 cara user membuka browser. Bila remote debugging belum aktif, modul
 ini melaporkannya dan memberi langkah mengaktifkannya.
 
-Elemen halaman dibaca lewat Runtime.evaluate pada tab yang sudah
-terbuka. Tidak ada klik lewat CDP di versi ini, klik tetap lewat
-mouse agent supaya audit dan approval sama.
+Elemen halaman dibaca lewat Accessibility tree tab yang sudah
+terbuka, bounds-nya dari satu panggilan DOMSnapshot. Klik elemen
+web lewat Input.dispatchMouseEvent di koordinat viewport CDP,
+terikat ref snapshot live state, bukan klik koordinat layar
+tebakan. Audit dan approval tetap jalur agent yang sama.
 """
 from __future__ import annotations
 
@@ -15,7 +17,10 @@ import hashlib
 import json
 import os
 import socket
+import subprocess
+import tempfile
 import struct
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Optional
@@ -363,3 +368,360 @@ def cdp_elements(query: str = "", exact: bool = False,
             "browser": detected.get("browser") or "",
             "port": detected.get("port"), "tab": tab,
             "elements": elements, "count": len(elements)}
+
+
+def free_loopback_port() -> int:
+    """Port acak bebas di loopback untuk sesi CDP Avelo."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def launch_cdp_browser(executable: str, url: str = "about:blank",
+                       profile_dir: str = "",
+                       popen=None) -> dict[str, Any]:
+    """Luncurkan browser CDP opt-in milik Avelo.
+
+    Loopback saja, port acak per sesi, profil terisolasi, tanpa
+    --remote-allow-origins. Port mati saat proses browser berhenti.
+    """
+    if not executable:
+        raise ValueError("executable browser wajib diisi")
+    port = free_loopback_port()
+    profile = profile_dir or tempfile.mkdtemp(
+        prefix="avelo-cdp-profile-")
+    args = [executable,
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=%d" % port,
+            "--user-data-dir=%s" % profile,
+            "--no-first-run", url or "about:blank"]
+    runner = popen or subprocess.Popen
+    process = runner(args, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+    return {"ok": True, "pid": getattr(process, "pid", None),
+            "port": port, "profile_dir": profile,
+            "bind": "127.0.0.1", "args": args,
+            "_process": process}
+
+
+def stop_cdp_browser(session: dict[str, Any]) -> dict[str, Any]:
+    process = (session or {}).get("_process")
+    if process is not None and hasattr(process, "terminate"):
+        process.terminate()
+    return {"ok": True, "stopped": True,
+            "port": (session or {}).get("port")}
+
+
+# --- Bounds dan aksi elemen web -------------------------------------
+# Accessibility tree tidak membawa bounds sama sekali, itu sebab
+# semua elemen CDP dulu bounds nol dan klik ref ditolak no_bounds.
+# Bounds diambil satu panggilan DOMSnapshot untuk semua node,
+# bukan getBoxModel per elemen yang bisa 100 panggilan per snapshot.
+
+_METRICS_SCRIPT = r"""
+(() => ({
+  screen_x: window.screenX, screen_y: window.screenY,
+  outer_width: window.outerWidth, outer_height: window.outerHeight,
+  inner_width: window.innerWidth, inner_height: window.innerHeight,
+  device_pixel_ratio: window.devicePixelRatio || 1,
+  scroll_x: window.scrollX, scroll_y: window.scrollY,
+  url: location.href, title: document.title || ''
+}))()
+"""
+
+
+def viewport_metrics(ws) -> dict[str, Any]:
+    """Posisi jendela, ukuran viewport, DPR, dan scroll halaman."""
+    result = ws.call("Runtime.evaluate", {
+        "expression": _METRICS_SCRIPT, "returnByValue": True}) or {}
+    value = (result.get("result") or {}).get("value") or {}
+    metrics = {}
+    for key in ("screen_x", "screen_y", "outer_width", "outer_height",
+                "inner_width", "inner_height", "scroll_x", "scroll_y"):
+        try:
+            metrics[key] = float(value.get(key) or 0)
+        except (TypeError, ValueError):
+            metrics[key] = 0.0
+    try:
+        metrics["device_pixel_ratio"] = float(
+            value.get("device_pixel_ratio") or 1) or 1.0
+    except (TypeError, ValueError):
+        metrics["device_pixel_ratio"] = 1.0
+    metrics["url"] = str(value.get("url") or "")
+    metrics["title"] = str(value.get("title") or "")
+    return metrics
+
+
+def parse_dom_snapshot_bounds(snapshot: Any) -> dict[int, dict]:
+    """DOMSnapshot jadi peta backendNodeId ke bounds dokumen.
+
+    Layout bounds DOMSnapshot adalah koordinat dokumen CSS px.
+    Node tanpa layout tidak masuk peta, bounds-nya tetap nol jujur.
+    Beberapa entri layout untuk node yang sama: ambil yang terbesar.
+    """
+    out: dict[int, dict] = {}
+    documents = (snapshot or {}).get("documents") or []
+    for document in documents[:1]:  # dokumen utama, iframe di luar scope
+        if not isinstance(document, dict):
+            continue
+        backend_ids = ((document.get("nodes") or {})
+                       .get("backendNodeId") or [])
+        layout = document.get("layout") or {}
+        node_indexes = layout.get("nodeIndex") or []
+        bounds_list = layout.get("bounds") or []
+        for position, node_index in enumerate(node_indexes):
+            if position >= len(bounds_list):
+                break
+            try:
+                backend_id = int(backend_ids[int(node_index)])
+                raw = bounds_list[position]
+                rect = {"x": float(raw[0]), "y": float(raw[1]),
+                        "w": float(raw[2]), "h": float(raw[3])}
+            except (TypeError, ValueError, IndexError):
+                continue
+            if rect["w"] <= 0 or rect["h"] <= 0:
+                continue
+            previous = out.get(backend_id)
+            if previous is None or \
+                    rect["w"] * rect["h"] > previous["w"] * previous["h"]:
+                out[backend_id] = rect
+    return out
+
+
+def document_to_viewport(rect: dict, metrics: dict) -> dict:
+    """Bounds dokumen jadi bounds viewport, kurangi scroll halaman."""
+    return {
+        "x": round(float(rect["x"]) - float(metrics.get("scroll_x") or 0)),
+        "y": round(float(rect["y"]) - float(metrics.get("scroll_y") or 0)),
+        "w": round(float(rect["w"])), "h": round(float(rect["h"])),
+    }
+
+
+def viewport_to_screen(rect: dict, metrics: dict) -> dict:
+    """Bounds viewport CSS px jadi bounds layar fisik.
+
+    Posisi jendela dari screenX/screenY, chrome browser dari selisih
+    outer dan inner, lalu dikali devicePixelRatio. Klik elemen web
+    tidak memakai koordinat ini, klik memakai Input CDP di viewport
+    supaya scaling Windows tidak menentukan benar salahnya klik.
+    Bounds layar untuk marks, delta, dan pembaca manusia.
+    """
+    dpr = float(metrics.get("device_pixel_ratio") or 1) or 1.0
+    chrome_x = max(0.0, (float(metrics.get("outer_width") or 0)
+                         - float(metrics.get("inner_width") or 0)) / 2)
+    chrome_y = max(0.0, float(metrics.get("outer_height") or 0)
+                   - float(metrics.get("inner_height") or 0) - chrome_x)
+    return {
+        "x": round((float(metrics.get("screen_x") or 0) + chrome_x
+                    + float(rect["x"])) * dpr),
+        "y": round((float(metrics.get("screen_y") or 0) + chrome_y
+                    + float(rect["y"])) * dpr),
+        "w": round(float(rect["w"]) * dpr),
+        "h": round(float(rect["h"]) * dpr),
+    }
+
+
+def enrich_ax_bounds(ws, nodes) -> dict[str, Any]:
+    """Isi bounds node AX dari DOMSnapshot, satu panggilan saja.
+
+    Gagal mengambil bounds bukan gagal membaca pohon: node tetap
+    kembali dengan bounds nol dan alasan jujur di hasil.
+    """
+    try:
+        metrics = viewport_metrics(ws)
+        snapshot = ws.call("DOMSnapshot.captureSnapshot", {
+            "computedStyles": [], "includeDOMRects": True}) or {}
+    except Exception as exc:
+        return {"bounds_count": 0, "bounds_error": str(exc)[:200]}
+    document_bounds = parse_dom_snapshot_bounds(snapshot)
+    filled = 0
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        try:
+            backend_id = int(node.get("backendDOMNodeId") or 0)
+        except (TypeError, ValueError):
+            continue
+        rect = document_bounds.get(backend_id)
+        if not rect:
+            continue
+        viewport = document_to_viewport(rect, metrics)
+        node["viewport_bounds"] = viewport
+        node["bounds"] = viewport_to_screen(viewport, metrics)
+        filled += 1
+    return {"bounds_count": filled, "viewport": {
+        "inner_width": metrics["inner_width"],
+        "inner_height": metrics["inner_height"],
+        "scroll_x": metrics["scroll_x"],
+        "scroll_y": metrics["scroll_y"],
+        "device_pixel_ratio": metrics["device_pixel_ratio"],
+    }}
+
+
+def _box_center(box_model: Any) -> Optional[tuple[float, float, dict]]:
+    content = ((box_model or {}).get("model") or {}).get("content") or []
+    if len(content) < 8:
+        return None
+    xs = [float(content[i]) for i in (0, 2, 4, 6)]
+    ys = [float(content[i]) for i in (1, 3, 5, 7)]
+    rect = {"x": round(min(xs)), "y": round(min(ys)),
+            "w": round(max(xs) - min(xs)),
+            "h": round(max(ys) - min(ys))}
+    if rect["w"] <= 0 or rect["h"] <= 0:
+        return None
+    return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, rect
+
+
+def _scroll_y(ws) -> float:
+    result = ws.call("Runtime.evaluate", {
+        "expression": "window.scrollY", "returnByValue": True}) or {}
+    try:
+        return float((result.get("result") or {}).get("value") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def element_action(backend_id, action: str, value=None, url: str = "",
+                   ports: tuple[int, ...] = DEFAULT_PORTS,
+                   timeout: float = 5.0, ws_factory=None,
+                   detected: Optional[dict] = None,
+                   sleep=time.sleep) -> dict[str, Any]:
+    """Klik, fokus, atau scroll elemen web terikat backend node id.
+
+    Elemen digeser ke viewport dulu, titik tengahnya diverifikasi
+    di dalam viewport, baru Input.dispatchMouseEvent. Di luar
+    viewport atau tanpa box model berarti tidak diklik buta.
+    """
+    try:
+        backend_id = int(backend_id)
+    except (TypeError, ValueError):
+        backend_id = 0
+    if not backend_id:
+        return {"ok": False, "error": "no_bounds",
+                "message": "Elemen web tanpa backend node id. "
+                           "Tidak diklik buta."}
+    detected = detected or detect_cdp(ports)
+    if not detected.get("active"):
+        return {"ok": False, "error": "cdp_unavailable",
+                "message": ENABLE_HINT}
+    tabs = [t for t in detected.get("tabs") or []
+            if t.get("websocket_url")]
+    tab = next((t for t in tabs
+                if url and str(t.get("url") or "").split("?")[0]
+                .split("#")[0] == str(url).split("?")[0].split("#")[0]),
+               tabs[0] if tabs else None)
+    if tab is None:
+        return {"ok": False, "error": "cdp_unavailable",
+                "message": "CDP aktif tapi tidak ada tab halaman."}
+    factory = ws_factory or (
+        lambda ws_url: CdpWebSocket(ws_url, timeout=timeout))
+    ws = factory(tab["websocket_url"])
+    try:
+        if action == "scroll":
+            metrics = viewport_metrics(ws)
+            before = _scroll_y(ws)
+            try:
+                delta = float(value) if value not in (None, "") else 600
+            except (TypeError, ValueError):
+                delta = 600
+            delta = max(-5000.0, min(5000.0, delta)) or 600
+            ws.call("Input.dispatchMouseEvent", {
+                "type": "mouseWheel",
+                "x": metrics["inner_width"] / 2,
+                "y": metrics["inner_height"] / 2,
+                "deltaX": 0, "deltaY": delta})
+            sleep(0.35)
+            after = _scroll_y(ws)
+            return {"ok": after != before, "path": "cdp",
+                    "action": "scroll", "scroll_before": before,
+                    "scroll_after": after,
+                    "error": None if after != before
+                    else "scroll_no_change",
+                    "message": "" if after != before else
+                    "Posisi scroll tidak berubah, mungkin sudah "
+                    "di ujung halaman."}
+        ws.call("DOM.scrollIntoViewIfNeeded",
+                {"backendNodeId": backend_id})
+        sleep(0.15)
+        if action == "focus":
+            ws.call("DOM.focus", {"backendNodeId": backend_id})
+            return {"ok": True, "path": "cdp", "action": "focus"}
+        box = _box_center(ws.call(
+            "DOM.getBoxModel", {"backendNodeId": backend_id}))
+        if box is None:
+            return {"ok": False, "error": "no_bounds",
+                    "message": "Elemen web tanpa box model nyata. "
+                               "Tidak diklik buta."}
+        center_x, center_y, rect = box
+        metrics = viewport_metrics(ws)
+        if not (0 <= center_x <= metrics["inner_width"]
+                and 0 <= center_y <= metrics["inner_height"]):
+            return {"ok": False, "error": "out_of_viewport",
+                    "message": "Titik tengah elemen di luar viewport "
+                               "sesudah scrollIntoView. Tidak diklik.",
+                    "viewport_bounds": rect}
+        if action == "scroll_to":
+            return {"ok": True, "path": "cdp", "action": "scroll_to",
+                    "viewport_bounds": rect,
+                    "scroll_y": metrics["scroll_y"]}
+        button = {"click": "left", "right_click": "right",
+                  "double_click": "left"}.get(action)
+        if button is None:
+            return {"ok": False, "error": "unknown_action",
+                    "message": "Aksi CDP tidak dikenal: %s" % action}
+        click_count = 2 if action == "double_click" else 1
+        ws.call("Input.dispatchMouseEvent", {
+            "type": "mouseMoved", "x": center_x, "y": center_y})
+        for count in range(1, click_count + 1):
+            ws.call("Input.dispatchMouseEvent", {
+                "type": "mousePressed", "x": center_x, "y": center_y,
+                "button": button, "clickCount": count})
+            ws.call("Input.dispatchMouseEvent", {
+                "type": "mouseReleased", "x": center_x, "y": center_y,
+                "button": button, "clickCount": count})
+        return {"ok": True, "path": "cdp", "action": action,
+                "viewport_bounds": rect,
+                "center": {"x": round(center_x), "y": round(center_y)}}
+    finally:
+        if hasattr(ws, "close"):
+            ws.close()
+
+
+def accessibility_tree(ports: tuple[int, ...] = DEFAULT_PORTS,
+                       timeout: float = 5.0,
+                       ws_factory=None,
+                       detected: Optional[dict] = None) -> dict[str, Any]:
+    """Accessibility tree CDP dari tab localhost yang opt-in.
+
+    Mengembalikan node mentah CDP. Konversi ke elemen live state
+    dilakukan live_state.cdp_ax_elements. Ref elemen web mati
+    saat navigasi karena URL ikut sidik jari elemen.
+    """
+    detected = detected or detect_cdp(ports)
+    if not detected.get("active"):
+        return {"ok": False, "active": False, "source": "cdp",
+                "nodes": [], "elements": [], "hint": ENABLE_HINT}
+    tab = next((t for t in detected.get("tabs") or []
+                if t.get("websocket_url")), None)
+    if tab is None:
+        return {"ok": False, "active": True, "source": "cdp",
+                "nodes": [], "elements": [],
+                "hint": "CDP aktif tapi tidak ada tab halaman."}
+    factory = ws_factory or (
+        lambda url: CdpWebSocket(url, timeout=timeout))
+    ws = factory(tab["websocket_url"])
+    try:
+        ws.call("Accessibility.enable", {})
+        result = ws.call("Accessibility.getFullAXTree", {}) or {}
+        nodes = result.get("nodes") or []
+        enriched = enrich_ax_bounds(ws, nodes) if nodes else {}
+    finally:
+        if hasattr(ws, "close"):
+            ws.close()
+    return {"ok": bool(nodes), "active": True, "source": "cdp",
+            "browser": detected.get("browser") or "",
+            "port": detected.get("port"), "tab": tab,
+            "url": tab.get("url") or "",
+            "title": tab.get("title") or "",
+            "nodes": nodes, "count": len(nodes), **enriched}

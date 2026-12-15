@@ -4,6 +4,7 @@ import argparse, hashlib, re, ipaddress, json, os, secrets, socket, subprocess, 
 from pathlib import Path
 
 import avelo_core
+import crypto_hardening
 import i18n
 
 def L(en, id_text):
@@ -28,7 +29,7 @@ CLIENTS_FILE = Path(os.environ.get("AGENT_REMOTE_CLIENTS_FILE", BASE_DIR / "clie
 PERMISSIONS_FILE = Path(os.environ.get("AGENT_REMOTE_PERMISSIONS_FILE", BASE_DIR / "permissions.json"))
 TASKS_FILE = Path(os.environ.get("AGENT_REMOTE_TASKS_FILE", BASE_DIR / "tasks.json"))
 WATCHDOG_FILE = Path(os.environ.get("AGENT_REMOTE_WATCHDOG_FILE", BASE_DIR / "watchdog.py"))
-VERSION = "1.9.5"
+VERSION = "1.9.6"
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROLES = ("owner", "operator", "viewer", "auditor")
 MODES = ("strict", "balanced", "free")
@@ -64,7 +65,7 @@ def hidden_subprocess_kwargs(is_windows=None):
 
 def read_json(path):
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -144,24 +145,47 @@ def write_json(path, data):
 def init_config(owner_label="", allowed_ips=None):
     config = read_json(CONFIG_FILE)
     before = dict(config)
+    # Config ada tapi tidak terbaca: jangan timpa dengan default.
+    # Itu yang menghapus cdp_opt_in pemilik pada 15 Des 2026.
+    unreadable = False
+    if CONFIG_FILE.exists() and not config:
+        try:
+            unreadable = bool(CONFIG_FILE.read_text(
+                encoding="utf-8-sig").strip() not in ("", "{}"))
+        except OSError:
+            unreadable = True
     config.setdefault("owner_label", owner_label)
     if owner_label: config["owner_label"] = owner_label
     config.setdefault("host", "auto"); config.setdefault("port", 8765)
     config.setdefault("allowed_ips", allowed_ips or [])
     if allowed_ips: config["allowed_ips"] = allowed_ips
     config.setdefault("allowed_roots", []); config.setdefault("idle_timeout_seconds", 600)
+    for key in ("allowed_apps", "allowed_commands", "allowed_domains",
+                "allowed_tools"):
+        config.setdefault(key, [])
+    config.setdefault("cdp_opt_in", False)
+    config.setdefault("dev_mode", False)
     config.setdefault("cors_origins", ["http://127.0.0.1:8765", "http://localhost:8765"])
     # Tulis hanya bila memang berubah.
-    if config != before or not CONFIG_FILE.exists():
+    if not unreadable and (config != before or not CONFIG_FILE.exists()):
         write_json(CONFIG_FILE, config)
     try:
-        token = TOKEN_FILE.read_text(encoding="utf-8").strip() if TOKEN_FILE.exists() else ""
-    except OSError:
+        token = read_master_token()
+    except Exception:
         token = "unreadable"
     if not token:
-        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-        TOKEN_FILE.write_text(secrets.token_urlsafe(32), encoding="utf-8"); restrict(TOKEN_FILE)
+        write_master_token(secrets.token_urlsafe(32))
     return config
+
+def read_master_token():
+    if not TOKEN_FILE.exists():
+        return ""
+    return crypto_hardening.read_secret_text(
+        TOKEN_FILE, restrict=restrict).strip()
+
+def write_master_token(token):
+    return crypto_hardening.write_secret_text(
+        TOKEN_FILE, token, restrict=restrict)
 
 def agent_urls():
     state, config = read_json(STATE_FILE), read_json(CONFIG_FILE)
@@ -181,13 +205,24 @@ def agent_url():
 
 def request(path, method="GET", body=None, timeout=0.6, base=None):
     try:
-        token = TOKEN_FILE.read_text(encoding="utf-8").strip() if TOKEN_FILE.exists() else ""
-    except OSError:
+        token = read_master_token()
+    except Exception:
         return 0, {"error": "token tidak bisa dibaca"}
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request((base or agent_url()) + path, data=data, method=method, headers={
-        "Authorization": "Bearer " + token, "Content-Type": "application/json",
-        "X-Agent-Name": "Owner", "X-Agent-Task": "CLI lokal"})
+    target = base or agent_url()
+    # Bearer hanya ke loopback pemilik. Alamat lain signed HMAC,
+    # token tidak dikirim di kabel.
+    if any(host in target for host in
+           ("://127.0.0.1", "://localhost", "://[::1]")):
+        headers = {"Authorization": "Bearer " + token}
+    else:
+        headers = crypto_hardening.sign_headers(
+            token, method, path, data or b"")
+    headers.update({"Content-Type": "application/json",
+                    "X-Agent-Name": "Owner",
+                    "X-Agent-Task": "CLI lokal"})
+    req = urllib.request.Request(target + path, data=data,
+                                 method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             return response.status, json.loads(response.read().decode() or "{}")
@@ -741,6 +776,111 @@ def cmd_settings(args):
     return 0
 
 
+def security_mode_state():
+    """Mode Keamanan efektif plus tier, untuk menu dan CLI."""
+    import license_client
+    info = license_client.status()
+    state = avelo_core.effective_security_mode(info.get("tier"))
+    state["plan"] = info.get("plan")
+    return state
+
+
+def set_security_mode(mode, confirmed=False, input_fn=None):
+    """Ubah mode Keamanan dari laptop pemilik.
+
+    Bebas hanya Pro/Team. Peringatan dan konfirmasi y/N wajib,
+    kecuali confirmed eksplisit dari pemanggil lokal. Agent
+    yang jalan dicoba dulu lewat loopback supaya auditnya
+    satu jalur; agent mati berarti profil lokal langsung.
+    """
+    import license_client
+    mode = str(mode or "").strip().lower()
+    if mode not in avelo_core.SECURITY_MODES:
+        print(L("Unknown Security Mode. Choose strict, balanced, "
+                "or free.",
+                "Mode Keamanan tidak dikenal. Pilih strict, "
+                "balanced, atau free."))
+        return 2
+    info = license_client.status()
+    tier = str(info.get("tier") or "free").lower()
+    if mode == "free" and tier not in ("pro", "team"):
+        print(i18n.t("security_free_locked"))
+        print(i18n.t("next_step") + ":", i18n.t("pro_activate"))
+        return 2
+    if mode == "free" and not confirmed:
+        print_warning("security_warn_free")
+        profile = avelo_core.active_profile()
+        full = profile.get("role") == "owner" or any(
+            client.get("role") == "owner"
+            and not client.get("disabled")
+            for client in client_roles())
+        if full:
+            print_warning("security_warn_full_access")
+        answer = (input_fn or input)(
+            i18n.t("security_free_q")).strip().lower()
+        if answer not in ("y", "yes", "ya"):
+            print(i18n.t("cancelled"))
+            return 1
+        confirmed = True
+    port = read_json(STATE_FILE).get("port") \
+        or read_json(CONFIG_FILE).get("port") or 8765
+    code, data = request(
+        "/security-mode", "POST",
+        {"mode": mode, "confirmed": bool(confirmed)},
+        base="http://127.0.0.1:%s" % port)
+    if code == 200:
+        result = data
+    elif code in (400, 402, 403):
+        detail = data.get("detail") or {}
+        error = detail.get("error") if isinstance(detail, dict) \
+            else str(detail)
+        if error == "security_mode_team_locked":
+            print(i18n.t("security_team_locked"))
+        elif error == "security_mode_pro_required":
+            print(i18n.t("security_free_locked"))
+            print(i18n.t("next_step") + ":",
+                  i18n.t("pro_activate"))
+        else:
+            print(L("Security Mode failed:", "Mode Keamanan gagal:"),
+                  error or code)
+        return 2
+    else:
+        try:
+            result = avelo_core.set_security_mode(
+                mode, tier=tier, confirmed=bool(confirmed))
+        except ValueError as exc:
+            if str(exc) == "security_mode_team_locked":
+                print(i18n.t("security_team_locked"))
+            elif str(exc) == "security_mode_pro_required":
+                print(i18n.t("security_free_locked"))
+            else:
+                print(i18n.t("invalid"))
+            return 2
+        audit_local("security_mode.change",
+                    "mode=%s previous=%s tier=%s via=cli" % (
+                        result["mode"], result["previous"], tier))
+    print(i18n.t("security_saved") % avelo_core.security_mode_label(
+        result["mode"], i18n.language()))
+    return 0
+
+
+def cmd_security_mode(args, input_fn=None):
+    mode = getattr(args, "mode", "") or ""
+    if not mode:
+        state = security_mode_state()
+        print("%s: %s" % (
+            i18n.t("security_current"),
+            avelo_core.security_mode_label(state["mode"],
+                                          i18n.language())))
+        print("Account:", state.get("plan") or "")
+        if state["team_locked"]:
+            print(i18n.t("security_team_locked"))
+        return 0
+    return set_security_mode(
+        mode, confirmed=bool(getattr(args, "yes", False)),
+        input_fn=input_fn)
+
+
 def cmd_approvals(args):
     approvals = pending_approvals()
     if not approvals:
@@ -793,13 +933,20 @@ def doctor_checks(probes=None, process_label="menu"):
           "Aktifkan di menu Lisensi.")))
     emergency_file = BASE_DIR / "emergency-stop.json"
     stop = safety.EmergencyStop(emergency_file)
+    security = avelo_core.effective_security_mode(info["tier"])
+    checks.append(_guide_check(
+        L("Security Mode", "Mode Keamanan"), True,
+        avelo_core.security_mode_label(security["mode"],
+                                      i18n.language()),
+        L("Change it in the Security menu.",
+          "Ubah di menu Keamanan.")))
     checks.append(_guide_check(
         "Emergency stop", not stop.active,
         safety.HOTKEY_LABEL,
         L("Clear it in the Advanced menu on this laptop.",
           "Bersihkan di menu Advanced laptop ini.")))
     try:
-        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         config = {}
     # Folder memakai root efektif yang sama dengan agent, jadi
@@ -835,6 +982,31 @@ def doctor_checks(probes=None, process_label="menu"):
         (BASE_DIR / "avelo_mcp.py").exists(),
         "avelo_mcp.py",
         L("Reinstall Avelo.", "Pasang ulang Avelo.")))
+    checks.append(_guide_check(
+        "Request signing", True,
+        "HMAC-SHA256",
+        L("Update the official client.", "Perbarui client resmi.")))
+    dpapi = crypto_hardening.dpapi_status()
+    checks.append(_guide_check(
+        "DPAPI", dpapi["available"], dpapi["detail"],
+        L("Windows DPAPI protects licence and master token. "
+          "Fallback is a permission-restricted file.",
+          "DPAPI Windows melindungi lisensi dan token master. "
+          "Fallback file terbatasi izin.")))
+    integrity = crypto_hardening.integrity_status(BASE_DIR)
+    checks.append(_guide_check(
+        L("Integrity", "Integritas"), integrity["ok"],
+        integrity["detail"],
+        L("Reinstall the official Avelo package.",
+          "Pasang ulang paket resmi Avelo.")))
+    state = read_json(STATE_FILE)
+    bind_mode = state.get("bind_mode") or ""
+    checks.append(_guide_check(
+        "Transport", bind_mode == "tailscale",
+        "Tailscale WireGuard" if bind_mode == "tailscale"
+        else (bind_mode or L("agent not running",
+                             "agent belum jalan")),
+        L("Start Avelo on Tailscale.", "Jalankan Avelo di Tailscale.")))
     ready = all(check.get("ok") for check in checks)
     return {"ok": ready, "ready": ready, "checks": checks,
             "account": info["tier"],
@@ -1352,8 +1524,7 @@ def cmd_rotate(args):
     if not args.yes:
         print("Rotate mengganti token lama. Jalankan lagi dengan --yes."); return 2
     cmd_stop(args)
-    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN_FILE.write_text(secrets.token_urlsafe(32), encoding="utf-8"); restrict(TOKEN_FILE)
+    write_master_token(secrets.token_urlsafe(32))
     for path in (PAIRING_FILE, CLIENTS_FILE):
         try: path.unlink(missing_ok=True)
         except OSError: pass
@@ -1552,6 +1723,55 @@ def cmd_agents(args):
               if row.get("session_type") == "permanent"
               else L("One Session", "One Session (Satu Sesi)"))
     return 0
+
+
+
+def _print_json_result(status, data):
+    print(json.dumps(data, indent=2, ensure_ascii=False)[:20000])
+    return 0 if status and status < 400 else 1
+
+
+def cmd_state(args):
+    """Live state pemilik lokal: snapshot atau delta."""
+    import urllib.parse
+    params = {"sources": args.sources, "marks": args.marks}
+    if args.since:
+        params["since"] = args.since
+    status, data = request(
+        "/state?" + urllib.parse.urlencode(params), timeout=30)
+    return _print_json_result(status, data)
+
+
+def cmd_state_act(args):
+    body = {"snapshot_id": args.snapshot_id, "ref": args.ref,
+            "action": args.action,
+            "require_settled": not args.no_settle}
+    if args.value:
+        body["value"] = args.value
+    status, data = request("/state/act", method="POST", body=body,
+                           timeout=30)
+    return _print_json_result(status, data)
+
+
+def cmd_state_wait(args):
+    condition = {}
+    if args.settle:
+        condition["settle"] = True
+    if args.text:
+        condition["text_contains"] = args.text
+    if args.window:
+        condition["window_title_contains"] = args.window
+    status, data = request(
+        "/state/wait", method="POST",
+        body={"condition": condition,
+              "timeout_ms": args.timeout_ms,
+              "sources": args.sources}, timeout=130)
+    return _print_json_result(status, data)
+
+
+def cmd_agent_state(args):
+    status, data = request("/agent-state", timeout=10)
+    return _print_json_result(status, data)
 
 
 def cmd_profile(args):
@@ -1782,6 +2002,47 @@ def main(argv=None):
     profile_cmd.add_argument("--permission-type", default="balanced")
     profile_cmd.add_argument("--no-popup", action="store_true")
     profile_cmd.set_defaults(func=cmd_profile)
+    security_cmd = sub.add_parser(
+        "security-mode",
+        help="mode Keamanan: strict, balanced, free Pro/Team")
+    security_cmd.add_argument(
+        "mode", nargs="?", default="",
+        choices=("", "strict", "balanced", "free"),
+        help="kosong untuk melihat mode sekarang")
+    security_cmd.add_argument(
+        "--yes", action="store_true",
+        help="konfirmasi eksplisit mode Bebas tanpa filter")
+    security_cmd.set_defaults(func=cmd_security_mode)
+
+    state_cmd = sub.add_parser(
+        "state", help="live state: snapshot elemen atau delta, fitur Pro")
+    state_cmd.add_argument("--since", type=int, default=0)
+    state_cmd.add_argument("--sources", default="uia",
+                           help="uia, cdp, ocr, pisah koma")
+    state_cmd.add_argument("--marks", action="store_true")
+    state_cmd.set_defaults(func=cmd_state)
+    state_act_cmd = sub.add_parser(
+        "state-act", help="aksi pada ref live state, fitur Pro")
+    state_act_cmd.add_argument("snapshot_id", type=int)
+    state_act_cmd.add_argument("ref")
+    state_act_cmd.add_argument(
+        "action",
+        choices=("click", "right_click", "double_click", "set_text",
+                 "select", "toggle", "scroll_to", "focus"))
+    state_act_cmd.add_argument("--value", default="")
+    state_act_cmd.add_argument("--no-settle", action="store_true")
+    state_act_cmd.set_defaults(func=cmd_state_act)
+    state_wait_cmd = sub.add_parser(
+        "state-wait", help="tunggu elemen, teks, jendela, atau settle")
+    state_wait_cmd.add_argument("--text", default="")
+    state_wait_cmd.add_argument("--window", default="")
+    state_wait_cmd.add_argument("--settle", action="store_true")
+    state_wait_cmd.add_argument("--timeout-ms", type=int, default=10000)
+    state_wait_cmd.add_argument("--sources", default="uia")
+    state_wait_cmd.set_defaults(func=cmd_state_wait)
+    agent_state_cmd = sub.add_parser(
+        "agent-state", help="status agent sekarang")
+    agent_state_cmd.set_defaults(func=cmd_agent_state)
     terms_cmd = sub.add_parser("terms", help="syarat penggunaan")
     terms_cmd.set_defaults(func=cmd_terms)
     version = sub.add_parser("version", help="lihat versi"); version.set_defaults(func=lambda args: print(VERSION) or 0)

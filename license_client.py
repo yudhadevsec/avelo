@@ -25,6 +25,7 @@ import uuid
 from pathlib import Path
 
 import avelo_core
+import crypto_hardening
 
 DEFAULT_ENDPOINT = "https://licenseavelo.tamadev.biz.id"
 # Public key server lisensi (raw Ed25519, base64). Bukan secret.
@@ -283,20 +284,19 @@ def _restrict(path):
 
 
 def load_store():
+    # File lama teks asli dimigrasi ke DPAPI di Windows. Envelope
+    # rusak gagal jujur sebagai store kosong plus status Doctor,
+    # lisensi tidak diam-diam dianggap sah.
     try:
-        data = json.loads(license_path().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+        return crypto_hardening.read_secret_json(
+            license_path(), restrict=_restrict)
+    except (OSError, ValueError, crypto_hardening.CryptoError):
         return {}
 
 
 def save_store(data):
-    path = license_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    tmp.replace(path)
-    _restrict(path)
+    crypto_hardening.write_secret_json(
+        license_path(), data, restrict=_restrict)
     return data
 
 
@@ -338,16 +338,16 @@ def _board_id():
 def _salt():
     path = config_dir() / "license-salt.txt"
     try:
-        value = path.read_text(encoding="utf-8").strip()
+        value = crypto_hardening.read_secret_text(
+            path, restrict=_restrict).strip()
         if value:
             return value
-    except OSError:
+    except (OSError, crypto_hardening.CryptoError):
         pass
     value = secrets.token_hex(32)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(value + "\n", encoding="utf-8")
-        _restrict(path)
+        crypto_hardening.write_secret_text(
+            path, value, restrict=_restrict)
     except OSError:
         pass
     return value

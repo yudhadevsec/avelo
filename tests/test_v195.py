@@ -48,8 +48,8 @@ def license_config(tmp_path, monkeypatch):
 
 
 def test_version_195():
-    assert agent.VERSION == "1.9.5"
-    assert agentctl.VERSION == "1.9.5"
+    assert agent.VERSION == "1.9.6"
+    assert agentctl.VERSION == "1.9.6"
 
 
 def test_update_from_194_to_195_available():

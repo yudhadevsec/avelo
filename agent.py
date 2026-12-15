@@ -38,11 +38,13 @@ from pydantic import BaseModel, Field
 
 import avelo_core
 import browser_cdp
+import crypto_hardening
 import audit_report
 import dashboard
 import detection
 import i18n
 import license_client
+import live_state
 import navigation
 import ocr_windows
 import playbooks
@@ -53,19 +55,64 @@ import ui_automation
 import update_checker
 import verify as visual_verify
 
-VERSION = "1.9.5"
+VERSION = "1.9.6"
 BASE_DIR = Path(__file__).resolve().parent
 IS_WINDOWS = platform.system() == "Windows"
 STARTED_AT = time.time()
 
+_INTEGRITY = None
+
+
+def _integrity_state() -> dict:
+    """Status integritas file inti, dicek sekali lalu di-cache."""
+    global _INTEGRITY
+    if _INTEGRITY is None:
+        _INTEGRITY = crypto_hardening.integrity_status(BASE_DIR)
+        if _INTEGRITY.get("modified"):
+            log.warning("Integritas file inti berubah: %s",
+                        ", ".join(_INTEGRITY.get("changed") or []))
+    return _INTEGRITY
+
+
 def _require_license_feature(feature):
-    """Fitur Pro/Team butuh lisensi aktif. Free tetap jalan dasar."""
+    """Fitur Pro/Team butuh lisensi aktif. Free tetap jalan dasar.
+
+    Build yang file intinya berubah tidak menjalankan fitur Pro,
+    termasuk live state, sampai dipasang ulang resmi. Remote dasar
+    pemilik dan Stop/Exit tetap jalan.
+    """
+    if _integrity_state().get("modified"):
+        raise HTTPException(status_code=403, detail={
+            "error": "integrity_modified", "feature": feature,
+            "message": "File inti Avelo berubah dari paket resmi. "
+                       "Pasang ulang Avelo untuk fitur Pro."})
     info = license_client.status()
     if feature not in info["features"]:
         raise HTTPException(status_code=402, detail={
             "error": "license_required", "feature": feature,
             "tier": info["tier"], "reason": info.get("reason") or ""})
     return info
+
+
+def _security_mode_state() -> dict:
+    """Mode Keamanan efektif. Turun tier mereset Bebas."""
+    info = license_client.status()
+    state = avelo_core.effective_security_mode(info.get("tier"))
+    if state["mode"] == "free" and _integrity_state().get("modified"):
+        # Build termodifikasi tidak boleh Bebas tanpa filter.
+        state = dict(state, mode="balanced",
+                     integrity_blocked=True)
+    if state["reset_to_balanced"]:
+        audit("security_mode.reset", "Owner", "", "local",
+              "mode=balanced reason=tier_free")
+    state["plan"] = info.get("plan")
+    return state
+
+
+def _scan_untrusted(text, source="screen") -> dict:
+    """Scan konten layar mengikuti mode Keamanan pemilik."""
+    return safety.scan_untrusted(
+        text, source=source, mode=_security_mode_state()["mode"])
 
 
 def hidden_subprocess_kwargs(is_windows: bool | None = None) -> dict:
@@ -117,6 +164,8 @@ DEFAULT_CONFIG = {
     "allowed_commands": [],
     "allowed_domains": [],
     "allowed_tools": [],
+    "cdp_opt_in": False,
+    "dev_mode": False,
     "idle_timeout_seconds": 600,
     "cors_origins": ["http://127.0.0.1:8765", "http://localhost:8765"],
 }
@@ -131,9 +180,11 @@ def load_config(path: Path = CONFIG_FILE) -> dict:
     config = dict(DEFAULT_CONFIG)
     if path.exists():
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            # utf-8-sig: config hasil PowerShell ber-BOM tetap terbaca.
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
-                config.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
+                # Kunci asing pemilik dipertahankan, bukan dibuang.
+                config.update(data)
         except (OSError, ValueError):
             pass
     if os.environ.get("AGENT_REMOTE_HOST"):
@@ -151,6 +202,10 @@ def load_config(path: Path = CONFIG_FILE) -> dict:
     allowed_roots = _split_env("AGENT_REMOTE_ALLOWED_ROOTS")
     if allowed_roots:
         config["allowed_roots"] = allowed_roots
+    if os.environ.get("AVELO_DEV_MODE") == "1":
+        config["dev_mode"] = True
+    if os.environ.get("AVELO_CDP_OPT_IN") == "1":
+        config["cdp_opt_in"] = True
     return config
 
 
@@ -282,14 +337,22 @@ def load_or_create_token() -> str:
     if env_token:
         return env_token.strip()
     if TOKEN_FILE.exists():
-        token = TOKEN_FILE.read_text(encoding="utf-8").strip()
+        try:
+            # File lama teks asli dimigrasi ke DPAPI di Windows.
+            token = crypto_hardening.read_secret_text(
+                TOKEN_FILE, restrict=_restrict_file).strip()
+        except Exception as exc:
+            log.warning("Token master tidak bisa dibuka: %s", exc)
+            token = ""
         if token:
             return token
     token = secrets.token_urlsafe(32)
     try:
-        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-        TOKEN_FILE.write_text(token, encoding="utf-8")
-        _restrict_file(TOKEN_FILE)
+        result = crypto_hardening.write_secret_text(
+            TOKEN_FILE, token, restrict=_restrict_file)
+        if not result["encrypted"]:
+            log.warning("DPAPI tidak tersedia, token master fallback "
+                        "file terbatasi izin di %s.", TOKEN_FILE)
         log.warning("Token baru dibuat di %s. Jangan kirim token lewat chat.", TOKEN_FILE)
     except OSError as exc:
         log.warning("Token tidak bisa disimpan ke %s (%s). Token hanya untuk proses ini.", TOKEN_FILE, exc)
@@ -421,10 +484,17 @@ def _token_hash(token: str) -> str:
 
 
 def _client_record(supplied: str):
-    digest = _token_hash(supplied)
+    # Hash lama dan hash domain-separated record baru sama-sama
+    # diterima untuk Bearer loopback pemilik. Signing memakai kunci
+    # turunan token, bukan hash ini.
+    digests = (_token_hash(supplied), hashlib.sha256(
+        b"avelo-token-hash-v1\0" + supplied.encode()).hexdigest())
     clients = _read_json_file(CLIENTS_FILE).get("clients") or []
     for client in clients:
-        if isinstance(client, dict) and secrets.compare_digest(str(client.get("token_hash") or ""), digest):
+        if isinstance(client, dict) and any(
+                secrets.compare_digest(
+                    str(client.get("token_hash") or ""), digest)
+                for digest in digests):
             if client.get("disabled") or client.get("emergency_stopped"):
                 return None
             expires = client.get("token_expires_at")
@@ -438,6 +508,25 @@ def _client_token_ok(supplied: str) -> bool:
     return _client_record(supplied) is not None
 
 
+def _record_from_client(client: dict) -> dict:
+    try:
+        scopes = task_engine.normalize_scopes(client.get("scopes"))
+    except ValueError:
+        scopes = ["read"]
+    try:
+        role = rbac.normalize_role(client.get("role"))
+    except ValueError:
+        role = "viewer"
+    # Scope lama tidak boleh melewati batas role.
+    scopes = [item for item in scopes
+              if item in rbac.ROLE_MAX_SCOPES[role]]
+    return {"name": client.get("name") or "client", "kind": "client",
+            "id": client.get("id") or "", "role": role, "scopes": scopes,
+            "provider": client.get("provider") or "",
+            "model": client.get("model") or "",
+            "session_type": client.get("session_type") or "permanent"}
+
+
 def _auth_record(supplied: Optional[str]):
     if supplied and secrets.compare_digest(supplied, AGENT_TOKEN):
         return {"name": "Owner", "kind": "master", "role": "owner",
@@ -445,51 +534,140 @@ def _auth_record(supplied: Optional[str]):
     if supplied:
         client = _client_record(supplied)
         if client:
-            try:
-                scopes = task_engine.normalize_scopes(client.get("scopes"))
-            except ValueError:
-                scopes = ["read"]
-            try:
-                role = rbac.normalize_role(client.get("role"))
-            except ValueError:
-                role = "viewer"
-            # Scope lama tidak boleh melewati batas role.
-            scopes = [item for item in scopes
-                      if item in rbac.ROLE_MAX_SCOPES[role]]
-            return {"name": client.get("name") or "client", "kind": "client",
-                    "id": client.get("id") or "", "role": role, "scopes": scopes,
-                    "provider": client.get("provider") or "",
-                    "model": client.get("model") or "",
-                    "session_type": client.get("session_type") or "permanent"}
+            return _record_from_client(client)
     return None
 
 
+_NONCE_CACHE = crypto_hardening.NonceCache()
+LOOPBACK_IPS = ("127.0.0.1", "::1", "localhost", "testclient")
+
+
+def _signed_record(key_id_value: str):
+    """Record dan kunci HMAC untuk key id, atau (None, None).
+
+    Record baru menyimpan kunci signing terenkripsi DPAPI. Record
+    lama sebelum 1.9.6 hanya punya token_hash yang sama dengan kunci
+    turunan token, jadi client lama tetap bisa signed tanpa pairing
+    ulang. Kebocoran clients.json lama berarti kunci signing ikut
+    bocor, pairing ulang menutupnya.
+    """
+    if not key_id_value:
+        return None, None
+    if secrets.compare_digest(
+            key_id_value, crypto_hardening.key_id(AGENT_TOKEN)):
+        return ({"name": "Owner", "kind": "master", "role": "owner",
+                 "scopes": sorted(task_engine.SCOPES)},
+                crypto_hardening.signing_key(AGENT_TOKEN))
+    clients = _read_json_file(CLIENTS_FILE).get("clients") or []
+    for client in clients:
+        if not isinstance(client, dict):
+            continue
+        stored_id = str(client.get("key_id") or "")
+        legacy_id = str(client.get("token_hash") or "")[:16]
+        if not (secrets.compare_digest(stored_id, key_id_value)
+                or (not stored_id and secrets.compare_digest(
+                    legacy_id, key_id_value))):
+            continue
+        if client.get("disabled") or client.get("emergency_stopped"):
+            return None, None
+        expires = client.get("token_expires_at")
+        if expires and time.time() > float(expires):
+            return None, None
+        envelope = client.get("signing_key_enc") or ""
+        if envelope:
+            try:
+                key = crypto_hardening.decrypt_envelope(envelope)
+            except Exception:
+                return None, None
+            return _record_from_client(client), key
+        plain = client.get("signing_key_fallback") or ""
+        if plain:
+            try:
+                return (_record_from_client(client),
+                        base64.b64decode(plain))
+            except ValueError:
+                return None, None
+        try:
+            key = bytes.fromhex(str(client.get("token_hash") or ""))
+        except ValueError:
+            return None, None
+        return _record_from_client(client), key
+    return None, None
+
+
+def _auth_reject(client_ip: str, reason: str):
+    AUTH_LIMITER.record_failure(client_ip)
+    audit("auth.rejected", "unknown", "", client_ip,
+          "reason=%s" % reason, result="error")
+    raise HTTPException(
+        status_code=401,
+        detail="Unauthorized: signed request required (%s)" % reason)
+
+
 def _check_token(supplied: Optional[str], client_ip: str) -> None:
+    """Bearer hanya loopback pemilik. Tailnet wajib signed."""
     if AUTH_LIMITER.is_limited(client_ip):
         raise HTTPException(status_code=429, detail="Terlalu banyak percobaan token gagal. Coba lagi nanti.")
     if not _ip_allowed(client_ip):
         AUTH_LIMITER.record_failure(client_ip)
         log.warning("Request ditolak allowlist dari %s", client_ip)
         raise HTTPException(status_code=403, detail="IP tidak ada di allowlist agent.")
+    if client_ip not in LOOPBACK_IPS:
+        _auth_reject(client_ip, "bearer_not_accepted")
     record = _auth_record(supplied)
     if not record:
-        AUTH_LIMITER.record_failure(client_ip)
-        raise HTTPException(status_code=401, detail="Unauthorized: valid Bearer token required")
+        _auth_reject(client_ip, "bad_token")
     AUTH_LIMITER.clear(client_ip)
     return record
 
 
-def require_auth(
+def _verify_signed(method: str, path: str, headers, body: bytes,
+                   client_ip: str):
+    """Verifikasi HMAC, jendela waktu, dan nonce anti-replay."""
+    if AUTH_LIMITER.is_limited(client_ip):
+        raise HTTPException(status_code=429, detail="Terlalu banyak percobaan token gagal. Coba lagi nanti.")
+    if not _ip_allowed(client_ip):
+        AUTH_LIMITER.record_failure(client_ip)
+        raise HTTPException(status_code=403, detail="IP tidak ada di allowlist agent.")
+    key_id_value = (headers.get(crypto_hardening.HEADER_KEY_ID)
+                    or "").strip()
+    record, key = _signed_record(key_id_value)
+    if not record or not key:
+        _auth_reject(client_ip, "unknown_key")
+    reason = crypto_hardening.verify_signature(
+        key, method, path,
+        headers.get(crypto_hardening.HEADER_TIMESTAMP),
+        (headers.get(crypto_hardening.HEADER_NONCE) or "").strip(),
+        headers.get(crypto_hardening.HEADER_SIGNATURE) or "",
+        body or b"")
+    if reason:
+        _auth_reject(client_ip, reason)
+    nonce = (headers.get(crypto_hardening.HEADER_NONCE) or "").strip()
+    if not _NONCE_CACHE.check_and_add(key_id_value, nonce):
+        _auth_reject(client_ip, "nonce_replay")
+    AUTH_LIMITER.clear(client_ip)
+    record = dict(record, auth_method="signed")
+    return record
+
+
+async def require_auth(
     request: Request,
     authorization: Optional[str] = Header(default=None),
     token: Optional[str] = None,
 ) -> bool:
+    client_ip = _client_ip(request)
+    if request.headers.get(crypto_hardening.HEADER_SIGNATURE):
+        path = request.url.path
+        if request.url.query:
+            path += "?" + request.url.query
+        return _verify_signed(request.method, path, request.headers,
+                              await request.body(), client_ip)
     supplied = None
     if authorization and authorization.startswith("Bearer "):
         supplied = authorization[7:].strip()
     elif token:
         supplied = token.strip()
-    return _check_token(supplied, _client_ip(request))
+    return _check_token(supplied, client_ip)
 
 
 def require_scope(scope: str):
@@ -746,6 +924,38 @@ def require_session_scope(scope: str):
         return session
     return dependency
 
+
+
+def require_session_or_owner(scope: str):
+    """Sesi agent, atau pemilik lokal loopback dengan token master.
+
+    CLI pemilik di laptop ini tidak perlu claim sesi dan tidak
+    merebut sesi agent yang sedang jalan.
+    """
+    def dependency(
+            request: Request,
+            x_agent_name: Optional[str] = Header(default=None),
+            x_agent_task: Optional[str] = Header(default=None),
+            authorization: Optional[str] = Header(default=None),
+            auth: dict = Depends(require_auth)):
+        if _loopback_master(request, authorization):
+            return {"agent": "Owner", "holder": "Owner",
+                    "task": x_agent_task or "CLI lokal",
+                    "source": _client_ip(request),
+                    "auth": {"role": "owner", "scopes": ["admin"]}}
+        session = require_session(request, x_agent_name,
+                                  x_agent_task, auth)
+        if not rbac.role_can(auth.get("role"), scope):
+            raise HTTPException(
+                status_code=403,
+                detail="Role %s tidak boleh %s."
+                       % (auth.get("role"), scope))
+        if not task_engine.has_scope(auth.get("scopes"), scope):
+            raise HTTPException(
+                status_code=403,
+                detail="Token tidak punya scope %s." % scope)
+        return session
+    return dependency
 
 # Windows helpers.
 _mss = None
@@ -1476,7 +1686,9 @@ app.add_middleware(
     allow_origins=CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Authorization", "Content-Type", "X-Agent-Name", "X-Agent-Task"],
+    allow_headers=["Authorization", "Content-Type", "X-Agent-Name", "X-Agent-Task",
+                   "X-Avelo-Key-Id", "X-Avelo-Timestamp",
+                   "X-Avelo-Nonce", "X-Avelo-Signature"],
 )
 _server = None
 
@@ -1595,10 +1807,26 @@ def pair_redeem(req: PairRedeemRequest, request: Request):
         token = secrets.token_urlsafe(32)
         data = _read_json_file(CLIENTS_FILE)
         clients = data.get("clients") if isinstance(data.get("clients"), list) else []
+        # Kunci signing disimpan terenkripsi DPAPI. Hash token
+        # domain-separated, kebocoran clients.json tidak memberi
+        # kunci signing. Fallback non-Windows dicatat apa adanya.
+        signing = {}
+        try:
+            signing["signing_key_enc"] = \
+                crypto_hardening.encrypt_envelope(
+                    crypto_hardening.signing_key(token))
+        except Exception:
+            signing["signing_key_fallback"] = base64.b64encode(
+                crypto_hardening.signing_key(token)).decode("ascii")
+            log.warning("DPAPI tidak tersedia, kunci signing client "
+                        "fallback di clients.json terbatasi izin.")
         clients.append({
             "id": "client-" + secrets.token_hex(6),
             "name": (req.client_name or "client").strip()[:80],
-            "token_hash": _token_hash(token),
+            "key_id": crypto_hardening.key_id(token),
+            "token_hash": hashlib.sha256(
+                b"avelo-token-hash-v1\0" + token.encode()).hexdigest(),
+            **signing,
             "role": rbac.normalize_role(pairing.get("role")),
             "scopes": rbac.scopes_for_role(
                 pairing.get("role"), pairing.get("scopes")),
@@ -1671,6 +1899,7 @@ def status(auth: dict = Depends(require_capability("status"))):
         "session": session,
         "role": auth.get("role"),
         "permission_mode": PERMISSION_STORE.mode(),
+        "security_mode": _security_mode_state()["mode"],
         "pending_approvals": len(TASK_STORE.pending_approvals()),
         "detection_layers": list(detection.LAYERS),
         "dashboard_url": "http://127.0.0.1:%s/dashboard" % PORT,
@@ -1686,6 +1915,51 @@ def status(auth: dict = Depends(require_capability("status"))):
 def license_status(auth: dict = Depends(require_capability("status"))):
     """Status tier lisensi. Key dan token tidak pernah ditampilkan."""
     return {"ok": True, "license": license_client.status()}
+
+
+@app.get("/security-mode")
+def security_mode_get(auth: dict = Depends(
+        require_capability("status"))):
+    """Mode Keamanan aktif: strict, balanced, atau free."""
+    return {"ok": True, **_security_mode_state()}
+
+
+class SecurityModeRequest(BaseModel):
+    mode: str = Field(max_length=20)
+    confirmed: bool = False
+
+
+@app.post("/security-mode")
+def security_mode_set(req: SecurityModeRequest, request: Request,
+                      authorization: Optional[str] = Header(
+                          default=None)):
+    """Ubah mode Keamanan. Hanya pemilik dari laptop ini.
+
+    Bebas hanya Pro/Team dan butuh confirmed true dari layar
+    peringatan menu atau CLI pemilik.
+    """
+    if not _loopback_master(request, authorization):
+        raise HTTPException(
+            status_code=403,
+            detail="Mode Keamanan hanya bisa diubah pemilik "
+                   "dari laptop ini.")
+    info = license_client.status()
+    try:
+        result = avelo_core.set_security_mode(
+            req.mode, tier=info.get("tier"),
+            confirmed=bool(req.confirmed))
+    except ValueError as exc:
+        code = str(exc)
+        status = 402 if code == "security_mode_pro_required" else 400
+        raise HTTPException(status_code=status, detail={
+            "ok": False, "error": code,
+            "message": "Mode Bebas hanya untuk Pro dan Team."
+            if code == "security_mode_pro_required" else code})
+    audit("security_mode.change", "Owner", "security",
+          _client_ip(request),
+          "mode=%s previous=%s tier=%s via=api" % (
+              result["mode"], result["previous"], info.get("tier")))
+    return {"ok": True, **result, "plan": info.get("plan")}
 
 
 @app.get("/inventory")
@@ -2164,7 +2438,10 @@ def _dashboard_data() -> dict:
         "tasks": {"active": active},
         "plan": avelo_core.plan_label(license_info.get("tier")),
         "tier": license_info.get("tier") or "free",
+        "security_mode": _security_mode_state()["mode"],
         "agents": avelo_core.TRACKER.snapshot(),
+        "agent_state": avelo_core.TRACKER.agent_state(
+            session.get("agent") or ""),
         "columns": profile.get("dashboard_columns"),
         "theme": profile.get("dashboard_theme") or "dark",
         "ram_mb": avelo_core.process_rss_mb(),
@@ -2434,7 +2711,8 @@ def session_heartbeat(
         _log_session("heartbeat", holder["agent"], holder["task"])
         if (req.activity or "").strip():
             avelo_core.TRACKER.update_activity(
-                holder["agent"], req.activity.strip())
+                holder["agent"], req.activity.strip(),
+                source="agent")
         elif (req.task or "").strip():
             avelo_core.TRACKER.update(
                 holder["agent"], holder.get("provider") or "",
@@ -2604,7 +2882,7 @@ BATCH_ACTION_TYPES = {
     "mouse", "keyboard", "text", "keys", "wait_ms", "wait_ui",
     "click_element", "set_value", "invoke_element", "drag_path",
     "click_text", "find_text", "click_smart", "find_smart",
-    "wait_text", "click_mark",
+    "wait_text", "click_mark", "state_act",
 }
 
 
@@ -2741,6 +3019,16 @@ def _execute_one_action(action: dict) -> dict:
             x=center["x"], y=center["y"],
             click=str(action.get("click") or "left")))
         return {"ok": True, "mark": item, "mouse": mouse}
+    if kind == "state_act":
+        result = _live_engine().act(
+            action.get("snapshot_id"), action.get("ref"),
+            action.get("action") or "click",
+            value=action.get("value", action.get("text")),
+            require_settled=bool(action.get("require_settled", True)),
+            verify=action.get("verify"))
+        if not result.get("ok"):
+            raise HTTPException(status_code=409, detail=result)
+        return result
     if kind in {"find_smart", "click_smart"}:
         req = DetectRequest(
             text=str(action.get("text") or action.get("name") or ""),
@@ -2925,7 +3213,7 @@ def _ocr_find(req: FindTextRequest) -> dict:
         "language": parsed.get("language"),
         "candidates": candidates, "count": len(candidates),
         "text_preview": (parsed.get("text") or "")[:1000],
-        "untrusted_content": safety.scan_untrusted(
+        "untrusted_content": _scan_untrusted(
             parsed.get("text") or "", source="ocr"),
     }
     if candidates:
@@ -3339,6 +3627,8 @@ def doctor(auth: dict = Depends(require_capability("status"))):
     checks = [
         {"name": "version", "ok": True, "detail": VERSION},
         {"name": "license", "ok": True, "detail": info["tier"]},
+        {"name": "security_mode", "ok": True,
+         "detail": _security_mode_state()["mode"]},
         {"name": "emergency_stop", "ok": not EMERGENCY_STOP.active,
          "detail": safety.HOTKEY_LABEL},
         {"name": "tailscale", "ok": bool(TAILSCALE_IP),
@@ -3354,6 +3644,15 @@ def doctor(auth: dict = Depends(require_capability("status"))):
         {"name": "ram", "ok": avelo_core.process_rss_mb() < 250,
          "detail": ("agent: %.1f MB" % avelo_core.process_rss_mb()
                     if avelo_core.process_rss_mb() else "-")},
+        {"name": "request_signing", "ok": True,
+         "detail": "HMAC-SHA256, Bearer loopback saja"},
+        {"name": "dpapi", "ok": crypto_hardening.dpapi_available(),
+         "detail": crypto_hardening.dpapi_status()["detail"]},
+        {"name": "integrity", "ok": _integrity_state()["ok"],
+         "detail": _integrity_state()["detail"]},
+        {"name": "transport", "ok": BIND_MODE == "tailscale",
+         "detail": ("Tailscale WireGuard" if BIND_MODE == "tailscale"
+                    else BIND_MODE)},
     ]
     return {"ok": all(c["ok"] for c in checks), "checks": checks,
             "account": info["tier"], "features": info["features"],
@@ -3370,7 +3669,7 @@ class GuardScanRequest(BaseModel):
 def guard_scan(req: GuardScanRequest,
                session: dict = Depends(require_session_scope("gui"))):
     _require_license_feature("layered_detection")
-    return {"ok": True, **safety.scan_untrusted(req.text, req.source)}
+    return {"ok": True, **_scan_untrusted(req.text, req.source)}
 
 
 @app.post("/ui/marks")
@@ -3379,21 +3678,430 @@ def ui_marks(req: UiQueryRequest,
     """Set-of-Mark: elemen UI bernomor untuk dipilih agent."""
     _require_license_feature("layered_detection")
     global _LAST_MARKS
-    try:
-        tree = ui_automation.get_tree(
-            max_depth=req.max_depth, max_elements=req.max_elements,
-            window_title=req.window_title or "")
-    except Exception as exc:
-        raise HTTPException(status_code=501, detail=str(exc))
-    elements = tree.get("elements") or tree.get("matches") or []
-    _LAST_MARKS = safety.set_of_marks(elements)
+    # Set-of-Mark adaptif dari elemen terstruktur live state.
+    # Nomor menunjuk ref snapshot, bukan detektor model baru.
+    result = _live_engine().marks(
+        limit=60, sources=("uia",), max_depth=req.max_depth,
+        max_elements=req.max_elements)
+    _LAST_MARKS = result["marks"]
     audit("ui.marks", session["agent"], session["task"],
           session["source"], "count=%d" % len(_LAST_MARKS))
     return {"ok": True, "marks": _LAST_MARKS,
             "count": len(_LAST_MARKS),
-            "untrusted_content": safety.scan_untrusted(
-                " ".join(m["label"] for m in _LAST_MARKS),
-                source="ui_tree")}
+            "snapshot_id": result["snapshot_id"],
+            "untrusted_content": result["untrusted_content"]}
+
+
+
+# --- Live state 1.9.6 ---------------------------------------------------
+# Struktur layar lebih dulu, screenshot jalan terakhir. Provider
+# memakai UI Automation, CDP, OCR, dan capture yang sudah ada.
+_LIVE_ENGINE = None
+
+
+def _cdp_opted_in() -> bool:
+    return bool(CONFIG.get("cdp_opt_in")) or \
+        os.environ.get("AVELO_CDP_OPT_IN", "").strip() == "1"
+
+
+def _live_uia(max_depth, max_elements):
+    return ui_automation.live_tree(
+        max_depth=max_depth, max_elements=max_elements, timeout=20)
+
+
+def _live_cdp():
+    if not _cdp_opted_in():
+        return {"elements": [], "error": "cdp_not_opted_in"}
+    result = browser_cdp.accessibility_tree()
+    if not result.get("ok"):
+        return {"elements": [],
+                "error": result.get("hint") or "cdp_unavailable"}
+    elements = live_state.cdp_ax_elements(
+        result.get("nodes") or [], url=result.get("url") or "")
+    return {"elements": elements,
+            "window": {"title": result.get("title") or "",
+                       "process": "browser"}}
+
+
+def _live_ocr(regions):
+    """OCR hanya daerah berubah sesudah mask popup.
+
+    Daerah kosong berarti tidak OCR. Satu lintasan per daerah,
+    tanpa tiling dan varian cadangan, batas daerah dan waktu
+    jelas. Benchmark: OCR jendela penuh 12,69 detik.
+    """
+    targets = list(regions or [])
+    out = []
+    started = time.monotonic()
+    for region in targets[:live_state.MAX_OCR_REGIONS]:
+        if out and time.monotonic() - started > 4.0:
+            break
+        capture_region = None
+        if region:
+            capture_region = {
+                "x": region.get("x", region.get("left", 0)),
+                "y": region.get("y", region.get("top", 0)),
+                "width": region.get("w", region.get("width", 0)),
+                "height": region.get("h", region.get("height", 0)),
+            }
+        image, meta = capture_image_region(capture_region)
+        parsed = ocr_windows.recognize_region_image(
+            image, offset_x=meta["x"], offset_y=meta["y"])
+        out += live_state.ocr_elements(
+            parsed, regions=[region] if region else None)
+        if len(out) >= live_state.MAX_OCR_ELEMENTS:
+            break
+    return out[:live_state.MAX_OCR_ELEMENTS]
+
+
+def _live_frame():
+    image, _meta = capture_image_region(None)
+    gray = image.convert("L")
+    return gray.width, gray.height, gray.tobytes()
+
+
+def _element_center(element):
+    bounds = element.get("bounds") or {}
+    return (int(bounds.get("x") or 0) + int(bounds.get("w") or 0) // 2,
+            int(bounds.get("y") or 0) + int(bounds.get("h") or 0) // 2)
+
+
+def _element_query(element):
+    return {
+        "automation_id": element.get("automation_id") or "",
+        "runtime_id": element.get("runtime_id") or "",
+        "name": element.get("name") or "",
+        "role": element.get("role") or "",
+        "window_title": element.get("window_title") or "",
+        "bounds": element.get("bounds") or {},
+        "exact": True,
+    }
+
+
+def _read_back_value(element):
+    """Baca balik nilai elemen yang sama, runtime id lebih dulu.
+
+    Query exact nama+runtime sekaligus rapuh. Urutan: runtime
+    id saja, automation id+peran, nama+peran+bounds, lalu pohon
+    segar dicocokkan sidik jari. Ketemu nilai beda berarti
+    berhenti, itu hasil asli. Tidak ketemu berarti None.
+    """
+    queries = []
+    if element.get("runtime_id"):
+        queries.append({"runtime_id": element["runtime_id"],
+                        "exact": True})
+    if element.get("automation_id"):
+        queries.append({
+            "automation_id": element["automation_id"],
+            "role": element.get("role") or "", "exact": True})
+    queries.append({
+        "name": element.get("name") or "",
+        "role": element.get("role") or "",
+        "window_title": element.get("window_title") or "",
+        "bounds": element.get("bounds") or {}, "exact": True})
+    for query in queries:
+        try:
+            result = ui_automation.read_element_value(query)
+        except Exception:
+            continue
+        if isinstance(result, dict) and \
+                result.get("value") is not None:
+            return result.get("value")
+    try:
+        tree = ui_automation.live_tree(max_depth=8, max_elements=140)
+        match = ui_automation.match_readback_element(
+            tree.get("elements") or [], element)
+        if match is not None and not match.get("is_password"):
+            return match.get("value")
+    except Exception:
+        pass
+    return None
+
+
+def _live_executor(element, action, value):
+    """Jalankan aksi terstruktur. Pola UIA lebih dulu, koordinat
+    terverifikasi hanya sebagai fallback."""
+    bounds = element.get("bounds") or {}
+    has_bounds = bool(bounds.get("w") and bounds.get("h"))
+    source = element.get("source") or "uia"
+    if source == "cdp" and action in (
+            "click", "right_click", "double_click", "focus",
+            "scroll_to", "scroll", "select", "toggle"):
+        # Klik web lewat Input CDP di koordinat viewport, terikat
+        # backend node id ref ini. Bounds nol tetap tidak diklik,
+        # kecuali scroll halaman yang memakai tengah viewport.
+        if not has_bounds and action != "scroll":
+            return {"ok": False, "error": "no_bounds",
+                    "message": "Elemen web tanpa bounds nyata. "
+                               "Tidak diklik buta."}
+        cdp_action = "click" if action in ("select", "toggle") \
+            else action
+        result = browser_cdp.element_action(
+            element.get("automation_id"), cdp_action, value=value,
+            url=element.get("url") or "")
+        if not result.get("ok") and not result.get("error"):
+            result["error"] = "cdp_action_failed"
+        return result
+    if source == "uia" and action in (
+            "click", "set_text", "select", "toggle", "scroll_to",
+            "focus"):
+        query = _element_query(element)
+        uia_action = {"click": "invoke", "set_text": "set_value"}.get(
+            action, action)
+        try:
+            result = ui_automation.element_action(
+                query, uia_action, str(value or ""))
+            if isinstance(result, dict) and result.get("ok"):
+                if action == "set_text" and \
+                        not element.get("is_password") and \
+                        not live_state.value_matches(
+                            result.get("value"), value):
+                    # Nilai di hasil SetValue bisa kosong atau
+                    # berakhiran editor. Baca balik elemen yang
+                    # sama dulu sebelum menyimpulkan gagal.
+                    read_back = _read_back_value(element)
+                    if live_state.value_matches(read_back, value):
+                        return {"ok": True, "path": "uia",
+                                "action": action,
+                                "value": read_back,
+                                "_value_full": read_back}
+                    # SetValue tidak mengganti persis, misalnya
+                    # menempel sesudah isi lama di Notepad.
+                    # Jangan ok palsu, jatuh ke ganti koordinat.
+                    if not has_bounds:
+                        return {"ok": False,
+                                "error": "verify_failed",
+                                "message": "Nilai elemen tidak "
+                                           "sama dengan yang "
+                                           "diminta.",
+                                "value": read_back,
+                                "_value_full": read_back,
+                                "diagnosis":
+                                    live_state.verify_diagnosis(
+                                        read_back, value)}
+                else:
+                    out = {"ok": True, "path": "uia",
+                           "action": action}
+                    if action == "set_text" and \
+                            not element.get("is_password"):
+                        out["value"] = result.get("value")
+                        out["_value_full"] = result.get("value")
+                    return out
+        except Exception:
+            if not has_bounds:
+                raise
+            # Jatuh ke koordinat terverifikasi di bawah.
+    if not has_bounds:
+        return {"ok": False, "error": "no_bounds",
+                "message": "Elemen tanpa bounds dan tanpa pola "
+                           "aksi. Tidak diklik buta."}
+    x, y = _element_center(element)
+    if action == "click" or action in ("select", "toggle", "focus"):
+        mouse = do_mouse(MouseRequest(x=x, y=y, click="left"))
+        return {"ok": True, "path": "coordinate", "mouse": mouse}
+    if action == "right_click":
+        mouse = do_mouse(MouseRequest(x=x, y=y, click="right"))
+        return {"ok": True, "path": "coordinate", "mouse": mouse}
+    if action == "double_click":
+        mouse = do_mouse(MouseRequest(x=x, y=y, click="double"))
+        return {"ok": True, "path": "coordinate", "mouse": mouse}
+    if action == "set_text":
+        # Ganti isi, bukan menempel di kursor: fokus, pilih
+        # semua, hapus, ketik, lalu baca balik persis.
+        do_mouse(MouseRequest(x=x, y=y, click="left"))
+        do_keyboard(KeyboardRequest(keys=["ctrl", "a"]))
+        do_keyboard(KeyboardRequest(keys=["delete"]))
+        if str(value or ""):
+            do_keyboard(KeyboardRequest(text=str(value or "")))
+        if element.get("is_password"):
+            return {"ok": True, "path": "coordinate",
+                    "value": None}
+        read_back = _read_back_value(element)
+        if not live_state.value_matches(read_back, value):
+            return {"ok": False, "error": "verify_failed",
+                    "message": "Nilai elemen sesudah set_text "
+                               "tidak sama persis dengan yang "
+                               "diminta.",
+                    "value": read_back, "_value_full": read_back,
+                    "diagnosis": live_state.verify_diagnosis(
+                        read_back, value)}
+        return {"ok": True, "path": "coordinate",
+                "value": read_back, "_value_full": read_back}
+    if action == "scroll_to":
+        mouse = do_mouse(MouseRequest(x=x, y=y, scroll=-3))
+        return {"ok": True, "path": "coordinate", "mouse": mouse}
+    return {"ok": False, "error": "unknown_action",
+            "message": "Aksi tidak dikenal: %s" % action}
+
+
+def _popup_mask_regions():
+    """Daerah popup Avelo sendiri, dimask dari frame diff.
+
+    Animasi loading boxes popup bukan layar bergerak. Posisi
+    mengikuti profil hasil drag, fallback atas tengah.
+    """
+    width = 1920
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            width = int(ctypes.windll.user32.GetSystemMetrics(0)) or width
+        except Exception:
+            pass
+    region = avelo_core.popup_mask_region(screen_width=width)
+    return [region] if region else []
+
+
+def _live_engine():
+    global _LIVE_ENGINE
+    if _LIVE_ENGINE is None:
+        _LIVE_ENGINE = live_state.LiveStateEngine(
+            uia_provider=_live_uia, cdp_provider=_live_cdp,
+            ocr_provider=_live_ocr, frame_provider=_live_frame,
+            executor=_live_executor,
+            mask_provider=_popup_mask_regions,
+            security_mode=lambda: _security_mode_state()["mode"])
+    return _LIVE_ENGINE
+
+
+def _live_sources(raw):
+    sources = [item.strip().lower()
+               for item in str(raw or "uia").split(",")
+               if item.strip()]
+    unknown = [item for item in sources
+               if item not in ("uia", "cdp", "ocr")]
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail="Sumber live state tidak dikenal: %s"
+                   % ", ".join(unknown))
+    if "cdp" in sources and not _cdp_opted_in():
+        raise HTTPException(status_code=403, detail={
+            "ok": False, "error": "cdp_not_opted_in",
+            "message": "CDP hanya untuk browser yang diluncurkan "
+                       "atau diaktifkan pemilik. Aktifkan "
+                       "cdp_opt_in di config atau AVELO_CDP_OPT_IN=1."})
+    if "ocr" in sources:
+        _require_license_feature("ocr")
+    return tuple(sources) or ("uia",)
+
+
+def _with_agent_state(payload, session):
+    if isinstance(payload, dict):
+        payload = dict(payload)
+        payload["agent_state"] = avelo_core.TRACKER.agent_state(
+            session.get("agent") or "")
+        if isinstance(payload.get("snapshot"), dict):
+            snap = dict(payload["snapshot"])
+            snap["agent_state"] = payload["agent_state"]
+            payload["snapshot"] = snap
+    return payload
+
+
+@app.get("/state")
+def state_read(since: Optional[int] = None, sources: str = "uia",
+               max_depth: int = 8, max_elements: int = 100,
+               marks: bool = False,
+               session: dict = Depends(require_session_or_owner("gui"))):
+    """Live state: snapshot ringkas, atau delta sejak snapshot."""
+    _require_license_feature("layered_detection")
+    _track_current("read_screen")
+    wanted = _live_sources(sources)
+    engine = _live_engine()
+    kwargs = {"sources": wanted, "max_depth": max_depth,
+              "max_elements": max_elements,
+              "include_marks": marks}
+    try:
+        result = engine.delta(since, **kwargs) if since \
+            else engine.snapshot(**kwargs)
+    except Exception as exc:
+        raise HTTPException(status_code=501, detail=str(exc))
+    audit("state.read", session["agent"], session["task"],
+          session["source"],
+          "sources=%s snapshot=%s delta=%s" % (
+              ",".join(wanted), result.get("snapshot_id"),
+              bool(result.get("delta"))))
+    return _with_agent_state(result, session)
+
+
+class StateActRequest(BaseModel):
+    snapshot_id: Optional[int] = None
+    ref: str = Field(default="", max_length=40)
+    action: str = Field(default="", max_length=40)
+    value: Optional[str] = Field(default=None, max_length=10000)
+    require_settled: bool = True
+    verify: Optional[dict] = None
+    actions: Optional[list[dict]] = Field(default=None, max_length=100)
+    stop_on_error: bool = True
+
+
+@app.post("/state/act")
+def state_act(req: StateActRequest,
+              session: dict = Depends(require_session_or_owner("gui"))):
+    """Aksi pada ref elemen dengan revalidasi sebelum jalan."""
+    _require_license_feature("layered_detection")
+    kind = "ui.set-value" if req.action == "set_text" else "ui.click"
+    _enforce_session({"type": kind}, session)
+    engine = _live_engine()
+    if req.actions:
+        result = engine.act_batch(
+            req.snapshot_id, req.actions,
+            stop_on_error=req.stop_on_error)
+        audit("state.act", session["agent"], session["task"],
+              session["source"],
+              "batch=%d ok=%s" % (len(req.actions), result["ok"]),
+              result="ok" if result["ok"] else "error")
+        return _with_agent_state(result, session)
+    if req.snapshot_id is None or not req.ref or not req.action:
+        raise HTTPException(
+            status_code=400,
+            detail="snapshot_id, ref, dan action wajib diisi.")
+    result = engine.act(
+        req.snapshot_id, req.ref, req.action, value=req.value,
+        require_settled=req.require_settled, verify=req.verify)
+    audit("state.act", session["agent"], session["task"],
+          session["source"],
+          "action=%s ref=%s ok=%s" % (
+              req.action, req.ref, result.get("ok")),
+          result="ok" if result.get("ok") else
+          str(result.get("error") or "error"))
+    if not result.get("ok"):
+        status = {"stale_ref": 409, "ambiguous": 409,
+                  "blocked_elevated": 403, "not_settled": 409,
+                  "unknown_action": 400}.get(
+                      result.get("error"), 501)
+        raise HTTPException(status_code=status, detail=result)
+    return _with_agent_state(result, session)
+
+
+class StateWaitRequest(BaseModel):
+    condition: dict = Field(default_factory=dict)
+    timeout_ms: int = Field(default=10000, ge=0, le=120000)
+    poll_ms: int = Field(default=250, ge=10, le=5000)
+    sources: str = "uia"
+
+
+@app.post("/state/wait")
+def state_wait(req: StateWaitRequest,
+               session: dict = Depends(require_session_or_owner("gui"))):
+    """Tunggu elemen, teks, jendela, atau layar settle."""
+    _require_license_feature("layered_detection")
+    _track_current("wait")
+    wanted = _live_sources(req.sources)
+    result = _live_engine().wait(
+        req.condition, timeout_ms=req.timeout_ms,
+        poll_ms=req.poll_ms, sources=wanted)
+    audit("state.wait", session["agent"], session["task"],
+          session["source"], "ok=%s" % result.get("ok"),
+          result="ok" if result.get("ok") else "timeout")
+    return _with_agent_state(result, session)
+
+
+@app.get("/agent-state")
+def agent_state_read(
+        session: dict = Depends(require_session_or_owner("gui"))):
+    """Status agent satu bahasa untuk popup, dashboard, MCP."""
+    return {"ok": True,
+            **avelo_core.TRACKER.agent_state(session.get("agent") or "")}
 
 
 class JobBatchRequest(BaseModel):
@@ -4045,13 +4753,20 @@ def tokens_emergency_stop(client_id: str, request: Request,
 
 @app.websocket("/live")
 async def live(ws: WebSocket):
-    # Token boleh dari Authorization header atau query ?token= untuk kompatibilitas.
+    # Signed HMAC wajib dari tailnet. Bearer hanya loopback pemilik.
     authorization = ws.headers.get("authorization") or ""
     token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ws.query_params.get("token")
     client_ip = ws.client.host if ws.client else "unknown"
     agent_name = (ws.headers.get("x-agent-name") or ws.query_params.get("agent") or "unknown").strip()
     try:
-        record = _check_token(token, client_ip)
+        if ws.headers.get(crypto_hardening.HEADER_SIGNATURE.lower()):
+            path = ws.url.path
+            if ws.url.query:
+                path += "?" + ws.url.query
+            record = _verify_signed("GET", path, ws.headers, b"",
+                                    client_ip)
+        else:
+            record = _check_token(token, client_ip)
         if not rbac.role_can(record.get("role"), "gui") or not task_engine.has_scope(record.get("scopes"), "gui"):
             raise HTTPException(status_code=403, detail="Token tidak punya scope gui.")
     except HTTPException:
@@ -4229,6 +4944,10 @@ def main() -> None:
             log.warning("Loopback dashboard tidak bisa bind: %s", exc)
             loopback.close()
     write_state()
+    integrity = _integrity_state()
+    audit("integrity.check", "Owner", "", "local",
+          integrity["detail"],
+          result="ok" if integrity["ok"] else "error")
     def _task_watchdog_loop():
         while True:
             time.sleep(15)
