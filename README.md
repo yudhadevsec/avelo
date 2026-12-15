@@ -356,7 +356,8 @@ information already shown is never overwritten.
 Playbooks live in the GitHub repo under `Playbook/`, one folder
 per application: `01-VMware`, `02-Windows-Settings`,
 `03-File-Explorer`, `04-Control-Panel`, `05-Chrome`, `06-Firefox`,
-`07-Edge`, and `08-Installer`. Each folder has `playbook.json`
+`07-Edge`, `08-Installer`, and the Pro kits `09-Cybersecurity`,
+`10-DevOps`, and `11-Office`. Each folder has `playbook.json`
 with its own version, steps, elements to find, main detection
 path, workflows, and success evidence, plus a `README.md`.
 
@@ -374,6 +375,12 @@ not cached yet, Avelo fails honestly. It does not guess steps.
 A mirror can be set with `AVELO_PLAYBOOK_BASE_URL`, pointing at a
 folder that holds `catalog.json` and the playbook folders. Repo
 access uses the same read only token as update checks.
+
+Existing 1.9.6 installs receive new kits through the daily
+catalog refresh, no new zip needed. Delete
+`playbooks-cache/catalog.json` to force a refresh now. Kits
+carry `tier: pro` metadata; the 1.9.6 client does not enforce
+it yet, server-side gating comes with the licence server.
 
 Playbooks can grow any time without a new Avelo release. Edit the
 folder, bump its version, run
@@ -497,7 +504,7 @@ Earlier versions:
   than a full screenshot. General GUI v1.9.1: 77 actions
   in 89.2 s. Drag 1.4 to 1.6 s.
 - 10-step benchmark v1.9.5: 10/10 on real Windows.
-- Test suite: v1.9.5 264 passed, v1.9.6 352 passed.
+- Test suite: v1.9.5 264 passed, v1.9.6 358 passed.
 
 ## Security
 
@@ -565,14 +572,12 @@ filter for Pro Plan and Team Plan, with a risk warning and
 explicit confirmation. Mode indicator in the menu header,
 owner dashboard, and agent status popup.
 
-Development patch menu, development only: set `"dev_mode": true`
-in `app/config.json` (see `app/config.example.json`) or
-`AVELO_DEV_MODE=1`, then the menu shows Download Development
-Patch. It takes the newest GitHub prerelease from
-yudhadevsec/avelo, shows tag, size, and SHA256, asks before
-download and before install, verifies SHA256, and stages the
-patch in the same folder keeping config, license, and pairing.
-Stop, close the menu, and reopen `Start.bat` to apply it in
-place. Without dev_mode the menu item
-does not exist. The first build with this menu is installed
-manually once. Later patches come through the menu.
+Download Patch menu for every user: it takes the newest
+official patch from the GitHub prerelease channel of
+yudhadevsec/avelo between stable releases, shows tag, size,
+and SHA256, asks before download and before install, verifies
+SHA256, and stages the patch in the same folder keeping
+config, license, and pairing. Stop, close the menu, and reopen
+`Start.bat` to apply it in place. A patch that is not newer
+than the installed one is not offered again. Stable releases
+still come through the Update menu.

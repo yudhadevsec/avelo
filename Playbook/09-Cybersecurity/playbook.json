@@ -1,0 +1,155 @@
+{
+  "id": "cybersecurity-kit",
+  "name": "Cybersecurity Kit",
+  "version": "1.0.0",
+  "app": "Windows Security Audit",
+  "folder": "09-Cybersecurity",
+  "tier": "pro",
+  "aliases": [
+    "cybersecurity",
+    "keamanan siber",
+    "audit keamanan",
+    "soc"
+  ],
+  "keywords": [
+    "audit keamanan",
+    "proses mencurigakan",
+    "suspicious process",
+    "audit proses",
+    "service mencurigakan",
+    "user lokal",
+    "grup admin",
+    "local users",
+    "admin group",
+    "koneksi jaringan aktif",
+    "active connections",
+    "netstat",
+    "bukti insiden",
+    "incident evidence",
+    "incident response",
+    "threat hunting",
+    "cek keamanan laptop",
+    "security audit"
+  ],
+  "window_titles": [
+    "Task Manager",
+    "Windows Security",
+    "Event Viewer"
+  ],
+  "launch": {
+    "command": "taskmgr.exe",
+    "direct_first": "Get-Process | Sort-Object CPU -Descending | Select-Object -First 20"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "cdp",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "scope",
+      "action": "Confirm the audit scope and owner approval before collecting anything",
+      "element": "Owner confirmation",
+      "detection": "direct",
+      "evidence": "Scope and target machine are stated in the report"
+    },
+    {
+      "id": "processes",
+      "action": "List running processes with path, CPU, and memory, read-only",
+      "element": "Process list output",
+      "detection": "direct",
+      "evidence": "Top processes with executable paths are listed"
+    },
+    {
+      "id": "services",
+      "action": "List running services and their start type, read-only",
+      "element": "Service list output",
+      "detection": "direct",
+      "evidence": "Running services are listed with status"
+    },
+    {
+      "id": "users",
+      "action": "List local users and Administrators group members, read-only",
+      "element": "Local user and group output",
+      "detection": "direct",
+      "evidence": "User names and admin members are listed, no credentials read"
+    },
+    {
+      "id": "connections",
+      "action": "List active TCP connections with owning process, read-only",
+      "element": "Connection list output",
+      "detection": "direct",
+      "evidence": "Remote address, port, state, and process are listed"
+    },
+    {
+      "id": "evidence",
+      "action": "Collect basic incident evidence: time, hostname, findings, and screenshots of relevant windows",
+      "element": "Evidence notes",
+      "detection": "ui_tree",
+      "evidence": "Timestamped findings list exists"
+    },
+    {
+      "id": "report",
+      "action": "Report findings with evidence and recommended next steps, change nothing",
+      "element": "Audit report",
+      "detection": "direct",
+      "evidence": "Report separates facts from suspicion"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Audit suspicious processes and services",
+      "steps": [
+        "List top processes with paths",
+        "List running services",
+        "Flag unsigned or unknown-path entries for owner review"
+      ],
+      "evidence": [
+        "Process and service lists",
+        "Flagged entries with reasons"
+      ]
+    },
+    {
+      "name": "Audit local users and admin group",
+      "steps": [
+        "List local users",
+        "List Administrators members",
+        "Compare against owner-known accounts"
+      ],
+      "evidence": [
+        "User and admin lists",
+        "Unknown accounts flagged"
+      ]
+    },
+    {
+      "name": "Check active network connections",
+      "steps": [
+        "List established TCP connections",
+        "Map each connection to its process",
+        "Flag unknown remote addresses for owner review"
+      ],
+      "evidence": [
+        "Connection table with process names"
+      ]
+    },
+    {
+      "name": "Collect basic incident evidence",
+      "steps": [
+        "Record time and hostname",
+        "Save process, service, user, and connection lists",
+        "Screenshot relevant windows"
+      ],
+      "evidence": [
+        "Timestamped evidence bundle list"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Process, service, user, and connection lists",
+    "Timestamped findings with flagged items",
+    "No configuration changed"
+  ],
+  "notes": "Read-only audit. Never kill a process, change configuration, disable antivirus, or read credentials without explicit owner approval."
+}

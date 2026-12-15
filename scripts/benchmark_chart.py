@@ -57,7 +57,7 @@ DATA = {
     "notes": [
         "Region screenshot v1.9.1: 44% faster, 88% smaller than full screenshot. "
         "General GUI v1.9.1: 77 actions in 89.2 s. Drag 1.4 to 1.6 s.",
-        "Test suite: v1.9.5 264 passed. v1.9.6 352 passed (see README).",
+        "Test suite: v1.9.5 264 passed. v1.9.6 358 passed (see README).",
         "*OCR before read 128 elements across the window. After: no changed "
         "region, 0 elements. Different conditions, not a pure speed claim.",
         "set_text content matched exactly on Windows, API gave a false "

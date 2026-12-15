@@ -268,7 +268,8 @@ def test_menu_order_logical_and_described(monkeypatch):
     monkeypatch.setenv("AVELO_LANGUAGE", "id")
     easy = [a for _l, a in menu.menu_items("easy")]
     assert easy == ["start", "status", "stop", "pairing", "guide",
-                    "dashboard", "license", "security", "language",
+                    "dashboard", "license", "security", "dev_patch",
+                    "language",
                     "advanced", "profile", "agents", "terms",
                     "help", "exit"]
     easy_pending = [a for _l, a in menu.menu_items("easy", pending=1)]
@@ -276,7 +277,8 @@ def test_menu_order_logical_and_described(monkeypatch):
     advanced = [a for _l, a in menu.menu_items("advanced")]
     assert advanced == ["start", "status", "stop", "pairing", "guide",
                         "approvals", "settings", "security",
-                        "playbooks", "dashboard", "updates", "audit",
+                        "playbooks", "dashboard", "updates",
+                        "dev_patch", "audit",
                         "license", "doctor", "emergency", "logs",
                         "rotate", "language", "easy", "profile",
                         "agents", "terms", "help", "exit"]
@@ -289,7 +291,7 @@ def test_menu_order_logical_and_described(monkeypatch):
     assert lines[0] == "Utama"  # kategori di atas kelompoknya
     assert lines[1] == " 1. Start"
     assert lines[2] == " 2. Status"  # tanpa deskripsi, clean
-    assert "23. Help" in lines and "24. Keluar" in lines
+    assert "24. Help" in lines and "25. Keluar" in lines
     help_text = "\n".join(menu.help_lines([]))
     assert "Nyalakan Avelo supaya agent bisa terhubung." in help_text
     # Nomor sejajar: label mulai di kolom yang sama.
@@ -422,8 +424,8 @@ def test_menu_result_repeated_above_next_prompt(capsys, monkeypatch):
     monkeypatch.setattr(menu, "show_intro", lambda: None)
     monkeypatch.setattr(menu, "clear", lambda: None)
     monkeypatch.setattr(menu, "check_update_on_open", lambda: None)
-    # 6 Dashboard (Free, pesan Pro), lalu 15 Keluar.
-    answers = iter(["6", "15"])
+    # 6 Dashboard (Free, pesan Pro), lalu 16 Keluar.
+    answers = iter(["6", "16"])
     monkeypatch.setattr("builtins.input",
                         lambda prompt="": next(answers))
     assert menu.main() == 0

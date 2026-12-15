@@ -198,11 +198,22 @@ and the audit log still records actions.
   private repo check fails honestly. Nothing is guessed.
 - A downloaded update is verified against the SHA256 digest in
   the release. No digest or a hash mismatch means refusal.
-  Install needs explicit owner approval and goes to a new
-  folder. The old folder stays for rollback. Local token,
-  config, pairing, and state files are copied from the old
-  folder, never taken from the downloaded zip. Zip entries with
-  path traversal or symlinks are refused.
+  Install needs explicit owner approval and applies in place
+  in the same folder after Stop and reopening, with one backup
+  zip for rollback. Local token, config, pairing, and state
+  files are kept, never taken from the downloaded zip. Zip
+  entries with path traversal or symlinks are refused.
+- The Download Patch menu is for every user. Patches come only
+  from the official yudhadevsec/avelo GitHub prerelease channel
+  between stable releases. Drafts are never selected, the
+  owner confirms before download and install, SHA256 is
+  verified, and a patch that is not newer than the installed
+  one is not reinstalled. The menu does not enable CDP, Free
+  security mode, or dev_mode.
+- Playbook Kits are marked Pro in the catalog, but the client
+  does not enforce that tier yet and the public catalog can be
+  downloaded by anyone. Server-side gating comes with the
+  licence server.
 - Playbooks are downloaded on demand, one at a time, from the
   repo or the owner configured mirror. SHA256 and size from
   `Playbook/catalog.json` are verified before use and before

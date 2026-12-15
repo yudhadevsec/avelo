@@ -27,7 +27,8 @@
         "vmware",
         "vmware workstation",
         "vm"
-      ]
+      ],
+      "tier": "free"
     },
     {
       "id": "settings",
@@ -59,7 +60,8 @@
         "settings",
         "windows settings",
         "pengaturan"
-      ]
+      ],
+      "tier": "free"
     },
     {
       "id": "explorer",
@@ -88,7 +90,8 @@
         "explorer",
         "file explorer",
         "folder"
-      ]
+      ],
+      "tier": "free"
     },
     {
       "id": "control-panel",
@@ -113,7 +116,8 @@
       "aliases": [
         "control panel",
         "control"
-      ]
+      ],
+      "tier": "free"
     },
     {
       "id": "chrome",
@@ -135,7 +139,8 @@
       "aliases": [
         "chrome",
         "google chrome"
-      ]
+      ],
+      "tier": "free"
     },
     {
       "id": "firefox",
@@ -157,7 +162,8 @@
       "aliases": [
         "firefox",
         "mozilla firefox"
-      ]
+      ],
+      "tier": "free"
     },
     {
       "id": "edge",
@@ -177,7 +183,8 @@
       "aliases": [
         "edge",
         "microsoft edge"
-      ]
+      ],
+      "tier": "free"
     },
     {
       "id": "installer",
@@ -203,7 +210,112 @@
         "installer",
         "setup",
         "install"
-      ]
+      ],
+      "tier": "free"
+    },
+    {
+      "id": "cybersecurity-kit",
+      "name": "Cybersecurity Kit",
+      "version": "1.0.0",
+      "app": "Windows Security Audit",
+      "folder": "09-Cybersecurity",
+      "path": "Playbook/09-Cybersecurity/playbook.json",
+      "sha256": "6e33d95671669962f4915624e2ba5f345fa05c320f7995c70e6f7226a2ae238a",
+      "size": 4415,
+      "keywords": [
+        "audit keamanan",
+        "proses mencurigakan",
+        "suspicious process",
+        "audit proses",
+        "service mencurigakan",
+        "user lokal",
+        "grup admin",
+        "local users",
+        "admin group",
+        "koneksi jaringan aktif",
+        "active connections",
+        "netstat",
+        "bukti insiden",
+        "incident evidence",
+        "incident response",
+        "threat hunting",
+        "cek keamanan laptop",
+        "security audit"
+      ],
+      "aliases": [
+        "cybersecurity",
+        "keamanan siber",
+        "audit keamanan",
+        "soc"
+      ],
+      "tier": "pro"
+    },
+    {
+      "id": "devops-kit",
+      "name": "DevOps Kit",
+      "version": "1.0.0",
+      "app": "Docker and Windows Services",
+      "folder": "10-DevOps",
+      "path": "Playbook/10-DevOps/playbook.json",
+      "sha256": "fad653252f89c1ca414588687e06c8bede533c91f2b90af21e2c563843e9f25f",
+      "size": 3640,
+      "keywords": [
+        "cek docker",
+        "docker",
+        "container",
+        "cek container",
+        "service windows",
+        "windows service",
+        "log aplikasi",
+        "application log",
+        "event log",
+        "cek disk",
+        "disk space",
+        "resource",
+        "cpu ram",
+        "status deployment",
+        "deployment",
+        "cek server lokal",
+        "health check"
+      ],
+      "aliases": [
+        "devops",
+        "docker",
+        "deployment",
+        "container"
+      ],
+      "tier": "pro"
+    },
+    {
+      "id": "office-kit",
+      "name": "Office Kit",
+      "version": "1.0.0",
+      "app": "Documents and Downloads",
+      "folder": "11-Office",
+      "path": "Playbook/11-Office/playbook.json",
+      "sha256": "b34233eb262bacaea5959dde1388daf6fbcdaf93ea770068eff7f105c386f976",
+      "size": 3526,
+      "keywords": [
+        "rapikan downloads",
+        "rapikan folder download",
+        "organize downloads",
+        "buat laporan",
+        "laporan dari template",
+        "report template",
+        "rangkum dokumen",
+        "ringkas dokumen",
+        "summarize document",
+        "cari dokumen",
+        "find document",
+        "arsip dokumen"
+      ],
+      "aliases": [
+        "office",
+        "dokumen kantor",
+        "laporan",
+        "downloads"
+      ],
+      "tier": "pro"
     }
   ]
 }

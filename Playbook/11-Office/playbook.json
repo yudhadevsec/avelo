@@ -1,0 +1,132 @@
+{
+  "id": "office-kit",
+  "name": "Office Kit",
+  "version": "1.0.0",
+  "app": "Documents and Downloads",
+  "folder": "11-Office",
+  "tier": "pro",
+  "aliases": [
+    "office",
+    "dokumen kantor",
+    "laporan",
+    "downloads"
+  ],
+  "keywords": [
+    "rapikan downloads",
+    "rapikan folder download",
+    "organize downloads",
+    "buat laporan",
+    "laporan dari template",
+    "report template",
+    "rangkum dokumen",
+    "ringkas dokumen",
+    "summarize document",
+    "cari dokumen",
+    "find document",
+    "arsip dokumen"
+  ],
+  "window_titles": [
+    "File Explorer",
+    "Word",
+    "Notepad"
+  ],
+  "launch": {
+    "command": "explorer.exe",
+    "direct_first": "Get-ChildItem $HOME\\Downloads | Group-Object Extension"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "cdp",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "inventory",
+      "action": "List files in the target folder grouped by type and age, read-only",
+      "element": "Folder inventory output",
+      "detection": "direct",
+      "evidence": "File counts per type are listed"
+    },
+    {
+      "id": "plan",
+      "action": "Show the tidy plan and ask owner confirmation before moving any file",
+      "element": "Owner confirmation",
+      "detection": "ui_tree",
+      "evidence": "Owner approved the exact move plan"
+    },
+    {
+      "id": "move",
+      "action": "Move approved files into type subfolders, delete nothing",
+      "element": "Subfolder contents",
+      "detection": "direct",
+      "evidence": "Moved files are listed in their new subfolders"
+    },
+    {
+      "id": "template",
+      "action": "Open the owner template document and fill only the fields the owner gave",
+      "element": "Template document",
+      "detection": "ui_tree",
+      "evidence": "Filled fields are visible in the document"
+    },
+    {
+      "id": "summarize",
+      "action": "Find the requested document, read it, and summarize with source file name",
+      "element": "Document text",
+      "detection": "direct",
+      "evidence": "Summary cites the source file name"
+    },
+    {
+      "id": "verify",
+      "action": "Verify final folder or document state before reporting done",
+      "element": "Folder or document state",
+      "detection": "direct",
+      "evidence": "Final listing or saved document path proves the result"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Tidy Downloads by file type",
+      "steps": [
+        "Inventory Downloads by extension",
+        "Show plan and wait for owner confirmation",
+        "Move files into type subfolders",
+        "List the result"
+      ],
+      "evidence": [
+        "Before and after folder listings",
+        "No file deleted"
+      ]
+    },
+    {
+      "name": "Create a report from a template",
+      "steps": [
+        "Open the template",
+        "Fill owner-provided fields",
+        "Save with a clear name",
+        "Report the saved path"
+      ],
+      "evidence": [
+        "Saved document path"
+      ]
+    },
+    {
+      "name": "Find and summarize a document",
+      "steps": [
+        "Search by name or keyword",
+        "Read the document",
+        "Summarize with source name"
+      ],
+      "evidence": [
+        "Summary with source file name"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Before and after listings",
+    "Saved document path or summary with source",
+    "No file deleted"
+  ],
+  "notes": "Never delete files. Moving files and overwriting documents need explicit owner confirmation first."
+}

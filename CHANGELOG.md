@@ -2,8 +2,23 @@
 
 ## 1.9.6
 
+- Download Patch menu for every user, no dev_mode needed.
+  Official patches come from the GitHub prerelease channel
+  between stable releases, SHA256 verified, owner confirms
+  before download and install, staged in place in the same
+  folder. A patch that is not newer than the installed one
+  reports already up to date instead of reinstalling.
+
+- Playbook Kits: Cybersecurity, DevOps, and Office kits in
+  `Playbook/09-Cybersecurity`, `Playbook/10-DevOps`, and
+  `Playbook/11-Office`, marked `tier: pro` in the catalog.
+  Existing 1.9.6 installs download them on demand through
+  the daily catalog refresh, no new zip needed. The client
+  does not enforce the tier yet; server-side gating comes
+  with the licence server.
+
 - In-place updates in one folder. Stable updates, version
-  switch, and development patches stage into a hidden
+  switch, and patches stage into a hidden
   `.avelo-update` folder inside the current install. Stop
   Avelo, close the menu, and reopen `Start.bat` in the same
   folder to apply before the agent starts. No new version

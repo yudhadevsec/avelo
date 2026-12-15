@@ -815,7 +815,7 @@ def test_easy_and_advanced_menu_items(monkeypatch):
     easy = [label for label, _ in menu.menu_items("easy")]
     assert easy == ["Start", "Status", "Stop", "Pairing", "Guide",
                     "Dashboard Pemilik \u2605 PRO", "Lisensi",
-                    "Keamanan",
+                    "Keamanan", "Unduh Patch",
                     "Bahasa / Language", "Advanced Mode", "Profil",
                     "Agent Terhubung", "Syarat Penggunaan", "Help",
                     "Keluar"]

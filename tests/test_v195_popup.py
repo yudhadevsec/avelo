@@ -228,8 +228,8 @@ def test_menu_categories_advanced_and_easy(monkeypatch):
     monkeypatch.setenv("AVELO_LANGUAGE", "id")
     lines = menu.format_menu_lines(
         menu.menu_items("advanced", features=[]), mode="advanced")
-    # 24 item + 4 kategori, nomor pilihan berurutan.
-    assert len(lines) == 28
+    # 25 item + 4 kategori, nomor pilihan berurutan.
+    assert len(lines) == 29
     for title in ("Utama", "Izin dan Kerja", "Akun dan Sistem",
                   "Lainnya"):
         assert title in lines
@@ -238,7 +238,7 @@ def test_menu_categories_advanced_and_easy(monkeypatch):
         " 6. Permintaan Izin")
     assert lines.index("Akun dan Sistem") < lines.index("11. Cek Update \u2605 PRO") \
         or "11. Cek Update" in " ".join(lines)
-    assert lines[-1] == "24. Keluar"
+    assert lines[-1] == "25. Keluar"
     monkeypatch.setenv("AVELO_LANGUAGE", "en")
     lines_en = menu.format_menu_lines(
         menu.menu_items("advanced", features=[]), mode="advanced")
@@ -247,7 +247,7 @@ def test_menu_categories_advanced_and_easy(monkeypatch):
         assert title in lines_en
     easy = menu.format_menu_lines(
         menu.menu_items("easy", features=[]), mode="easy")
-    assert len(easy) == 18  # 15 item + 3 kategori
+    assert len(easy) == 19  # 16 item + 3 kategori
     assert "Work and Account" in easy
 
 

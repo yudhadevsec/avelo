@@ -1,4 +1,4 @@
-"""Menu patch development dan fix config BOM 1.9.6."""
+"""Menu patch production dan fix config BOM 1.9.6."""
 import hashlib
 import io
 import json
@@ -85,12 +85,17 @@ class ConfigTest(unittest.TestCase):
 
 
 class MenuDevTest(unittest.TestCase):
-    def test_tersembunyi_tanpa_flag_tampil_dengan_flag(self):
+    def test_tampil_untuk_semua_pengguna(self):
         for mode in ("easy", "advanced"):
-            off = [a for _l, a in menu.menu_items(mode, dev=False)]
-            on = [a for _l, a in menu.menu_items(mode, dev=True)]
-            self.assertNotIn("dev_patch", off)
-            self.assertIn("dev_patch", on)
+            for dev in (False, True, None):
+                items = menu.menu_items(mode, dev=dev)
+                actions = [a for _l, a in items]
+                self.assertIn("dev_patch", actions, (mode, dev))
+                label = dict((a, l) for l, a in items)["dev_patch"]
+                self.assertNotIn("Development", label)
+        help_text = "\n".join(
+            line for block in menu.help_blocks() for line in block)
+        self.assertIn("Unduh Patch", help_text)
 
     def test_dev_mode_env_dan_config(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -118,10 +123,13 @@ class PrereleaseTest(unittest.TestCase):
                     release("v1.9.6-dev.3", True, "d" * 64,
                             "2026-12-17T00:00:00Z", draft=True)]
         result = update_checker.latest_prerelease(
-            "1.9.6", fetcher=lambda repo, token: releases)
+            "1.9.6", fetcher=lambda repo, token: releases,
+            installed_version="1.9.6")
         self.assertTrue(result["ok"])
-        self.assertEqual(result["patch"]["tag"], "v1.9.6-dev.1")
-        self.assertEqual(result["patch"]["asset"]["sha256"], digest)
+        self.assertEqual(result["patch"]["tag"], "v1.9.6-dev.2")
+        self.assertGreater(update_checker.patch_key("1.9.6-dev.3"),
+                           update_checker.patch_key("1.9.6"))
+        self.assertEqual(result["patch"]["asset"]["sha256"], "c" * 64)
 
     def test_tidak_ada_prerelease(self):
         result = update_checker.latest_prerelease(
@@ -129,6 +137,17 @@ class PrereleaseTest(unittest.TestCase):
                 release("v1.9.7", False, "b" * 64)])
         self.assertFalse(result["ok"])
         self.assertEqual(result["error_key"], "no_prerelease")
+
+    def test_patch_sudah_terbaru_tidak_dipasang_ulang(self):
+        releases = [release("v1.9.6-dev.3", True, "a" * 64),
+                    release("v1.9.6-dev.2", True, "b" * 64,
+                            "2026-12-14T00:00:00Z")]
+        result = update_checker.latest_prerelease(
+            "1.9.6", fetcher=lambda repo, token: releases,
+            installed_version="1.9.6-dev.3")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_key"], "patch_current")
+        self.assertIn("terbaru", result["message"])
 
     def test_checksum_asset_fallback(self):
         item = release("v1.9.6-dev.1", True, "")

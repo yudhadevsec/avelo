@@ -236,10 +236,11 @@ def set_menu_mode(mode):
 
 
 def dev_mode(config_file=None):
-    """Menu patch development hanya untuk pemilik yang mengaktifkan.
+    """Flag dev_mode config, dipertahankan untuk kompatibilitas.
 
-    Aktif bila env AVELO_DEV_MODE=1 atau "dev_mode": true di
-    app/config.json. Tanpa itu menu tidak tampil sama sekali.
+    Menu Unduh Patch sekarang untuk semua pengguna dan tidak
+    lagi bergantung pada flag ini. Flag tetap dibaca supaya
+    config lama pemilik tidak berubah arti.
     """
     if os.environ.get("AVELO_DEV_MODE") == "1":
         return True
@@ -272,8 +273,7 @@ def menu_items(mode=None, pending=0, features=None, dev=None):
             (t("playbooks"), "playbooks"),
             (pro_label(t("dashboard"), "dashboard", features), "dashboard"),
             (pro_label(t("updates"), "priority_update", features), "updates"),
-            *([(t("dev_patch"), "dev_patch")]
-              if (dev_mode() if dev is None else dev) else []),
+            (t("dev_patch"), "dev_patch"),
             (pro_label(t("audit_report"), "full_access_audit", features),
              "audit"),
             (t("license"), "license"),
@@ -291,8 +291,7 @@ def menu_items(mode=None, pending=0, features=None, dev=None):
                       "dashboard"))
         items.append((t("license"), "license"))
         items.append((t("security"), "security"))
-        if dev_mode() if dev is None else dev:
-            items.append((t("dev_patch"), "dev_patch"))
+        items.append((t("dev_patch"), "dev_patch"))
         items.append(("Bahasa / Language", "language"))
         items.append(("Advanced Mode", "advanced"))
     items.append((t("profile"), "profile"))
@@ -457,9 +456,7 @@ def help_blocks(features=None, width=None, is_tty=None):
     labels["audit"] = t("audit_report")
     labels["dev_patch"] = t("dev_patch")
     blocks = [[t("help_intro"), ""]]
-    groups = [(key, [a for a in actions
-                      if a != "dev_patch" or dev_mode()])
-              for key, actions in HELP_GROUPS]
+    groups = HELP_GROUPS
     for group_key, actions in groups:
         heading = [t(group_key), "-" * len(t(group_key))]
         for index, action in enumerate(actions):
@@ -1411,9 +1408,9 @@ def do_version_switch(lister=None, downloader=None, installer=None,
         stack.pop()
 
 
-def do_dev_patch(checker=None, downloader=None, installer=None,
+def do_patch(checker=None, downloader=None, installer=None,
                  input_fn=None, stack=None, current_dir=None):
-    """Unduh patch prerelease development, hanya mode development.
+    """Unduh patch resmi untuk semua pengguna.
 
     Konfirmasi pemilik sebelum unduh dan sebelum pasang. SHA256
     diverifikasi update_checker. Patch disiapkan in-place di
@@ -1488,6 +1485,10 @@ def do_dev_patch(checker=None, downloader=None, installer=None,
         return 0
     finally:
         stack.pop()
+
+
+# Nama lama dipertahankan untuk pemanggil dan tes lama.
+do_dev_patch = do_patch
 
 
 def do_updates(force=False, checker=None, downloader=None,
@@ -2395,7 +2396,7 @@ def main():
                 if require_pro("priority_update"):
                     do_updates(force=True, stack=stack)
             elif action == "dev_patch":
-                do_dev_patch(stack=stack)
+                do_patch(stack=stack)
             elif action == "playbooks":
                 do_playbooks(stack=stack)
             elif action == "dashboard":

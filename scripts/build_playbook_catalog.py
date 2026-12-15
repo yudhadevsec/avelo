@@ -42,6 +42,7 @@ def build_catalog(playbook_dir: Path = PLAYBOOK_DIR) -> dict:
             "size": len(raw),
             "keywords": book.get("keywords") or [],
             "aliases": book.get("aliases") or [],
+            "tier": book.get("tier") or "free",
         })
     entries.sort(key=lambda item: item["folder"])
     return {"version": 1, "playbooks": entries}

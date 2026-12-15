@@ -1,0 +1,135 @@
+{
+  "id": "devops-kit",
+  "name": "DevOps Kit",
+  "version": "1.0.0",
+  "app": "Docker and Windows Services",
+  "folder": "10-DevOps",
+  "tier": "pro",
+  "aliases": [
+    "devops",
+    "docker",
+    "deployment",
+    "container"
+  ],
+  "keywords": [
+    "cek docker",
+    "docker",
+    "container",
+    "cek container",
+    "service windows",
+    "windows service",
+    "log aplikasi",
+    "application log",
+    "event log",
+    "cek disk",
+    "disk space",
+    "resource",
+    "cpu ram",
+    "status deployment",
+    "deployment",
+    "cek server lokal",
+    "health check"
+  ],
+  "window_titles": [
+    "Docker Desktop",
+    "Services",
+    "Event Viewer"
+  ],
+  "launch": {
+    "command": "docker.exe",
+    "direct_first": "docker ps"
+  },
+  "detection_order": [
+    "direct",
+    "ui_tree",
+    "cdp",
+    "ocr",
+    "region_screenshot"
+  ],
+  "steps": [
+    {
+      "id": "docker",
+      "action": "Check Docker engine and running containers, read-only",
+      "element": "docker ps output",
+      "detection": "direct",
+      "evidence": "Container names, images, and status are listed or Docker absence is proven"
+    },
+    {
+      "id": "services",
+      "action": "Check relevant Windows services status, read-only",
+      "element": "Service status output",
+      "detection": "direct",
+      "evidence": "Service name, status, and start type are listed"
+    },
+    {
+      "id": "logs",
+      "action": "Read recent application log errors, read-only",
+      "element": "Event log or app log output",
+      "detection": "direct",
+      "evidence": "Recent error entries with timestamps are listed"
+    },
+    {
+      "id": "disk",
+      "action": "Check disk free space and top resource use, read-only",
+      "element": "Disk and process output",
+      "detection": "direct",
+      "evidence": "Free space per drive and top CPU or RAM processes are listed"
+    },
+    {
+      "id": "deployment",
+      "action": "Check local deployment status: listening ports and health endpoint if the owner gave one",
+      "element": "Port and health output",
+      "detection": "direct",
+      "evidence": "Listening ports and health result are listed"
+    },
+    {
+      "id": "report",
+      "action": "Report status per item with evidence, restart nothing without owner approval",
+      "element": "DevOps status report",
+      "detection": "direct",
+      "evidence": "Each item is marked healthy, warning, or down with evidence"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "Check Docker and containers",
+      "steps": [
+        "Run docker ps",
+        "Note exited or restarting containers",
+        "Read last log lines of a failing container if asked"
+      ],
+      "evidence": [
+        "Container status list"
+      ]
+    },
+    {
+      "name": "Check services, logs, disk, and resources",
+      "steps": [
+        "List service status",
+        "Read recent error logs",
+        "Report disk free space and top processes"
+      ],
+      "evidence": [
+        "Service, log, and disk outputs"
+      ]
+    },
+    {
+      "name": "Check local deployment",
+      "steps": [
+        "List listening ports",
+        "Call the owner-provided health endpoint",
+        "Report status without restarting anything"
+      ],
+      "evidence": [
+        "Port list and health response"
+      ]
+    }
+  ],
+  "success_evidence": [
+    "Container and service status lists",
+    "Recent log errors with timestamps",
+    "Disk and resource numbers",
+    "No service restarted without approval"
+  ],
+  "notes": "Read-only checks first. Never restart a service or container, prune Docker, or delete logs without explicit owner approval."
+}

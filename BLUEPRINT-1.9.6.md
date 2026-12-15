@@ -471,3 +471,30 @@ update, bukan folder instalasi kedua. Gagal di tengah
 memulihkan cadangan, staging dibersihkan, pesan jelas. Cara
 pulih manual ada di Help menu Update. Berlaku sama untuk
 update stabil, tukar versi, dan patch development.
+
+## 19. Menu patch production dan Playbook Kits final
+
+Keputusan Yudha 15 Des 2026: menu patch dibuka untuk semua
+pengguna di 1.9.6 final sebelum dikirim ke temannya. Nama
+menu Unduh Patch / Download Patch, tampil di Easy dan
+Advanced tanpa dev_mode, Help EN/ID ikut. Config dev_mode
+tetap ada untuk kompatibilitas config lama, tidak lagi
+menjadi syarat menu dan tidak mengaktifkan CDP atau Bebas.
+
+Channel patch adalah prerelease GitHub resmi yudhadevsec/avelo
+di antara release stabil. Draft tidak dipilih, asset zip dan
+checksum dipilih dari release itu, SHA256 diverifikasi, hash
+salah ditolak, konfirmasi pemilik sebelum unduh dan pasang,
+in-place satu folder Stop lalu Start, config, lisensi,
+pairing, dan data pemilik dipertahankan, rollback cadangan
+satu zip. Urutan patch: 1.9.6-dev.3 di atas 1.9.6 stabil.
+Penanda app/build-version.txt mencatat patch terpasang,
+patch yang tidak lebih baru dilaporkan sudah terbaru dan
+tidak dipasang ulang. Release stabil lebih baru tetap lewat
+menu Update.
+
+Playbook Kits Cybersecurity, DevOps, dan Office ikut build
+final, katalog 11 playbook di zip. Instalasi 1.9.6 yang sudah
+jalan mengunduh kits dari katalog repo sesudah push, tanpa
+zip baru. Gate Pro kits belum server-side, katalog publik
+bisa diunduh siapa saja sampai server lisensi menegakkannya.

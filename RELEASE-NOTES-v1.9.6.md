@@ -150,3 +150,18 @@ playbook pemilik tidak ditimpa. Versi sebelumnya satu zip
 cadangan .avelo-update/backup.zip, diganti tiap update.
 Update gagal di tengah memulihkan cadangan dan membersihkan
 staging. File terkunci digeser jadi .avelo-old.
+
+Menu Unduh Patch untuk semua pengguna di build final 1.9.6,
+tanpa dev_mode. Patch resmi diambil dari channel prerelease
+GitHub yudhadevsec/avelo di antara release stabil, tag,
+ukuran, dan SHA256 tampil, konfirmasi sebelum unduh dan
+pasang, hash salah ditolak, draft tidak dipilih. Patch
+disiapkan in-place di folder yang sama, config, lisensi,
+pairing, dan data pemilik dipertahankan, cadangan satu zip
+untuk rollback, Stop lalu Start untuk menerapkan. Patch yang
+tidak lebih baru dari yang terpasang dilaporkan sudah
+terbaru dan tidak dipasang ulang. Playbook Kits
+Cybersecurity, DevOps, dan Office ikut katalog 11 playbook
+dan bisa diunduh instalasi 1.9.6 dari repo sesudah katalog
+di-push, tanpa zip baru. Gate Pro kits belum server-side,
+katalog repo publik bisa diunduh siapa saja saat ini.

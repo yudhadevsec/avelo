@@ -10,6 +10,9 @@ Playbooks live here in the GitHub repo, one folder per application:
 - `06-Firefox`
 - `07-Edge`
 - `08-Installer`
+- `09-Cybersecurity` (Pro kit)
+- `10-DevOps` (Pro kit)
+- `11-Office` (Pro kit)
 
 Each folder holds `playbook.json` with its own version, steps,
 elements to find, main detection path, workflows, and success
@@ -30,6 +33,12 @@ cache. If the laptop is offline and the playbook is not cached
 yet, Avelo fails honestly and says so. It does not guess steps.
 
 The catalog itself refreshes from the repo at most once a day.
+Existing 1.9.6 installs get new kits from that refresh, no new
+zip needed. Delete `playbooks-cache/catalog.json` to force a
+refresh now. Kit entries carry `tier: pro` in the catalog and
+core entries `tier: free`. The 1.9.6 client does not enforce
+the tier yet, so kits are downloadable from the public repo
+until the licence server gates them.
 A cached or bundled catalog is the fallback when offline, so
 selection still works and only the download can fail.
 

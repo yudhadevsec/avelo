@@ -33,6 +33,7 @@ FORBIDDEN_NAMES = {
     "learned-playbooks.json", "navigation-map.json", "emergency-stop.json",
     "agent.log", "audit.jsonl", "sessions.jsonl", "startup.log",
     "avelo.log", "profiles.json", "build-hash.txt",
+    "build-version.txt",
     ".env",
 }
 FORBIDDEN_DIRS = {

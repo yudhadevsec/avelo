@@ -45,6 +45,7 @@ PRESERVED_FILES = (
     "learned-playbooks.json", "navigation-map.json",
     "agent.log", "audit.jsonl", "sessions.jsonl", "startup.log",
     "avelo.log", "profiles.json", "build-hash.txt",
+    "build-version.txt",
 )
 
 MESSAGES = {
@@ -73,7 +74,8 @@ MESSAGES = {
             "Download ditolak. SHA256 tidak cocok dengan digest release."),
         "not_approved": "Instalasi dibatalkan. Persetujuan pemilik belum diberikan.",
         "no_versions": "Tidak ada versi release yang bisa dipilih.",
-        "no_prerelease": "Belum ada patch development (prerelease) di GitHub.",
+        "no_prerelease": "Belum ada patch (prerelease) di GitHub.",
+        "patch_current": "Sudah versi patch terbaru. Tidak ada patch yang lebih baru dari versi terpasang.",
         "downgrade": "Peringatan downgrade: versi %s lebih lama dari %s.",
     },
     "en": {
@@ -101,7 +103,8 @@ MESSAGES = {
             "Download refused. The SHA256 does not match the release digest."),
         "not_approved": "Install cancelled. Owner approval was not given.",
         "no_versions": "No release version is available to choose.",
-        "no_prerelease": "No development patch (prerelease) on GitHub yet.",
+        "no_prerelease": "No patch (prerelease) on GitHub yet.",
+        "patch_current": "Already on the newest patch. No patch is newer than the installed version.",
         "downgrade": "Downgrade warning: version %s is older than %s.",
     },
 }
@@ -135,6 +138,38 @@ def normalize_version(value: str) -> str:
 
 def is_newer(latest: str, current: str) -> bool:
     return parse_version(latest) > parse_version(current)
+
+
+def patch_key(value: str) -> tuple:
+    """Kunci urutan patch: 1.9.6-dev.3 di atas 1.9.6 stabil.
+
+    Patch diterbitkan sesudah release stabil dengan nomor dasar
+    yang sama, jadi akhiran dev.N menaikkan urutan, bukan
+    menurunkannya seperti prerelease semver biasa.
+    """
+    text = normalize_version(value).lower()
+    match = re.match(r"^(\d+(?:\.\d+)*)(?:-dev\.(\d+))?$", text)
+    if not match:
+        return (parse_version(text), 0)
+    base = tuple(int(item) for item in match.group(1).split("."))
+    return (base, int(match.group(2) or 0))
+
+
+def installed_patch_version(current_version: str,
+                            base_dir=None) -> str:
+    """Versi patch terpasang dari penanda build, atau versi stabil."""
+    root = Path(base_dir or BASE_DIR)
+    for candidate in (root / "build-version.txt",
+                      root / "app" / "build-version.txt",
+                      root.parent / "build-version.txt"):
+        try:
+            text = candidate.read_text(
+                encoding="utf-8-sig").strip()
+        except OSError:
+            continue
+        if text:
+            return normalize_version(text)
+    return normalize_version(current_version)
 
 
 def version_relation(version: str, current: str) -> str:
@@ -490,11 +525,14 @@ def fetch_checksum_sha256(asset: dict, config_file=None,
 
 def latest_prerelease(current_version: str, lang: str = "id",
                       config_file=None, fetcher=None,
-                      checksum_fetcher=None) -> dict:
-    """Patch development terbaru dari channel prerelease GitHub.
+                      checksum_fetcher=None,
+                      installed_version: str = "") -> dict:
+    """Patch resmi terbaru dari channel prerelease GitHub.
 
-    Release stabil dan draft tidak pernah dipilih. Tanpa asset zip
-    atau tanpa SHA256 yang bisa diverifikasi, gagal jujur.
+    Release stabil dan draft tidak pernah dipilih. Patch yang
+    tidak lebih baru dari versi terpasang tidak ditawarkan lagi.
+    Tanpa asset zip atau tanpa SHA256 yang bisa diverifikasi,
+    gagal jujur.
     """
     settings = github_settings(config_file)
     try:
@@ -515,11 +553,24 @@ def latest_prerelease(current_version: str, lang: str = "id",
         return {"ok": False, "status": "error", "error_key": "network",
                 "current_version": current_version,
                 "message": message("network", lang)}
+    installed = installed_version or installed_patch_version(
+        current_version)
     candidates = [item for item in releases or []
                   if isinstance(item, dict) and item.get("prerelease")
                   and not item.get("draft")]
+    newer = [item for item in candidates
+             if patch_key(item.get("tag_name") or "")
+             > patch_key(installed)]
+    if candidates and not newer:
+        return {"ok": False, "status": "up_to_date",
+                "error_key": "patch_current",
+                "current_version": current_version,
+                "installed_version": installed,
+                "message": message("patch_current", lang)}
+    candidates = newer
     candidates.sort(
-        key=lambda item: str(item.get("published_at") or ""),
+        key=lambda item: (patch_key(item.get("tag_name") or ""),
+                          str(item.get("published_at") or "")),
         reverse=True)
     for release in candidates:
         entry = version_entry(release, current_version)
@@ -537,7 +588,7 @@ def latest_prerelease(current_version: str, lang: str = "id",
                     "error_key": "no_digest",
                     "current_version": current_version,
                     "message": message("no_digest", lang)}
-        entry["channel"] = "development"
+        entry["channel"] = "patch"
         return {"ok": True, "status": "ok",
                 "current_version": current_version,
                 "patch": entry, "repo": settings["repo"]}
@@ -1135,10 +1186,13 @@ def apply_pending_update(current_dir: Path,
             if relative not in new_files:
                 _remove_file(root / relative)
         sha = str(marker.get("sha256") or "")
+        app_dir = root / "app" if (root / "app").is_dir() else root
         if sha:
-            app_dir = root / "app" if (root / "app").is_dir() else root
             (app_dir / "build-hash.txt").write_text(
                 sha + "\n", encoding="utf-8")
+        if marker.get("version"):
+            (app_dir / "build-version.txt").write_text(
+                str(marker["version"]) + "\n", encoding="utf-8")
         (update_dir / "rollback.json").write_text(json.dumps({
             "version": marker.get("version") or "",
             "backup": "backup.zip",

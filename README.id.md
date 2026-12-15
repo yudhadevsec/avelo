@@ -339,7 +339,8 @@ bawaan dibangun, zip dan file SHA256 diterbitkan ke release.
 Playbook tinggal di repo GitHub di folder `Playbook/`, satu folder
 per aplikasi: `01-VMware`, `02-Windows-Settings`,
 `03-File-Explorer`, `04-Control-Panel`, `05-Chrome`, `06-Firefox`,
-`07-Edge`, dan `08-Installer`. Setiap folder berisi
+`07-Edge`, `08-Installer`, dan kit Pro `09-Cybersecurity`,
+`10-DevOps`, serta `11-Office`. Setiap folder berisi
 `playbook.json` dengan versi sendiri, langkah, elemen yang
 dicari, jalur deteksi utama, workflow, dan bukti berhasil, plus
 `README.md`.
@@ -359,6 +360,13 @@ Langkah tidak ditebak.
 Mirror bisa dipasang lewat `AVELO_PLAYBOOK_BASE_URL`, menunjuk
 folder yang berisi `catalog.json` dan folder playbook. Akses repo
 memakai token baca yang sama dengan cek update.
+
+Instalasi 1.9.6 yang sudah ada menerima kit baru lewat
+pembaruan katalog harian, tanpa zip baru. Hapus
+`playbooks-cache/catalog.json` untuk memaksa pembaruan
+sekarang. Kit membawa metadata `tier: pro`; client 1.9.6
+belum menegakkannya, gate server-side menyusul bersama
+server lisensi.
 
 Playbook bisa diperkaya kapan saja tanpa rilis Avelo baru. Edit
 foldernya, naikkan versinya, jalankan
@@ -479,7 +487,7 @@ Versi sebelumnya:
   lebih kecil dari screenshot penuh. GUI umum v1.9.1:
   77 aksi dalam 89,2 detik. Drag 1,4 sampai 1,6 detik.
 - Benchmark 10 langkah v1.9.5: 10/10 di Windows asli.
-- Suite tes: v1.9.5 264 lulus, v1.9.6 352 lulus.
+- Suite tes: v1.9.5 264 lulus, v1.9.6 358 lulus.
 
 ## Keamanan
 
@@ -547,15 +555,12 @@ konten untuk Pro Plan dan Team Plan, dengan peringatan
 risiko dan konfirmasi eksplisit. Indikator mode di header
 menu, dashboard pemilik, dan popup status agent.
 
-Menu patch development, hanya development: aktifkan
-`"dev_mode": true` di `app/config.json` (lihat
-`app/config.example.json`) atau `AVELO_DEV_MODE=1`, lalu menu
-menampilkan Unduh Patch Development. Menu mengambil
-prerelease GitHub terbaru dari yudhadevsec/avelo, menampilkan
-tag, ukuran, dan SHA256, minta konfirmasi sebelum unduh dan
-sebelum pasang, memverifikasi SHA256, dan menyiapkan patch di
-folder yang sama dengan config, lisensi, dan pairing
-dipertahankan. Stop, tutup menu, buka `Start.bat` lagi untuk
-menerapkan in-place. Tanpa dev_mode menu itu tidak ada.
-Build pertama berisi menu ini dipasang manual sekali. Patch
-berikutnya lewat menu.
+Menu Unduh Patch untuk semua pengguna: menu mengambil patch
+resmi terbaru dari channel prerelease GitHub yudhadevsec/avelo
+di antara release stabil, menampilkan tag, ukuran, dan
+SHA256, minta konfirmasi sebelum unduh dan sebelum pasang,
+memverifikasi SHA256, dan menyiapkan patch di folder yang
+sama dengan config, lisensi, dan pairing dipertahankan. Stop,
+tutup menu, buka `Start.bat` lagi untuk menerapkan in-place.
+Patch yang tidak lebih baru dari yang terpasang tidak
+ditawarkan lagi. Release stabil tetap lewat menu Update.

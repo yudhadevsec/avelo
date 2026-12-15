@@ -86,7 +86,7 @@ def test_menu_exit_stops_agent(tmp_path, monkeypatch):
                         lambda args: calls.append("stop") or 0)
     monkeypatch.setattr(menu.agentctl, "probe_status",
                         lambda: {"state": "stopped", "data": None})
-    answers = iter(["15"])
+    answers = iter(["16"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     assert menu.main() == 0
     assert calls == ["stop"]
@@ -101,7 +101,7 @@ def test_menu_header_and_choices(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(menu.agentctl, "header_info", lambda probe=None: {
         "status": "STOPPED", "address": "100.64.1.2", "port": 8765,
         "admin": True})
-    answers = iter(["15"])
+    answers = iter(["16"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     menu.main()
     out = capsys.readouterr().out
@@ -112,10 +112,10 @@ def test_menu_header_and_choices(tmp_path, monkeypatch, capsys):
     for label in [" 1. Start", " 2. Status", " 3. Stop", " 4. Pairing",
                   " 5. Guide", " 6. Dashboard Pemilik \u2605 PRO",
                   " 7. Lisensi", " 8. Keamanan",
-                  " 9. Bahasa / Language",
-                  "10. Advanced Mode", "11. Profil",
-                  "12. Agent Terhubung", "13. Syarat Penggunaan",
-                  "14. Help", "15. Keluar",
+                  " 9. Unduh Patch", "10. Bahasa / Language",
+                  "11. Advanced Mode", "12. Profil",
+                  "13. Agent Terhubung", "14. Syarat Penggunaan",
+                  "15. Help", "16. Keluar",
                   "Account", "Free", "Koneksi belum siap", "Jenis Izin",
                   "Izin menunggu", "Mode", "Easy"]:
         assert label in out

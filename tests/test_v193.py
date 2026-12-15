@@ -313,7 +313,8 @@ def test_playbook_catalog_matches_folders():
     assert folders == ["01-VMware", "02-Windows-Settings",
                        "03-File-Explorer", "04-Control-Panel",
                        "05-Chrome", "06-Firefox", "07-Edge",
-                       "08-Installer"]
+                       "08-Installer", "09-Cybersecurity",
+                       "10-DevOps", "11-Office"]
     for entry in catalog["playbooks"]:
         raw = (ROOT / entry["path"]).read_bytes()
         assert len(raw) == entry["size"]
@@ -444,7 +445,7 @@ def test_playbook_catalog_daily_cache_and_bundled_fallback(tmp_path):
     bundled = playbooks.load_catalog(
         cache_dir=tmp_path / "empty", fetcher=offline, now=1000)
     assert bundled["source"] == "bundled"
-    assert len(bundled["playbooks"]) == 8
+    assert len(bundled["playbooks"]) == 11
 
 
 def test_playbook_candidate_needs_verified_and_owner(tmp_path):
@@ -677,7 +678,7 @@ def test_playbook_api_catalog_select_ensure(monkeypatch, tmp_path):
     headers = {"Authorization": "Bearer " + agent.AGENT_TOKEN}
     listed = client.get("/playbooks", headers=headers)
     assert listed.status_code == 200
-    assert listed.json()["count"] == 8
+    assert listed.json()["count"] == 11
     selected = client.get(
         "/playbooks/select",
         params={"task": "nyalakan vm dc"}, headers=headers)
