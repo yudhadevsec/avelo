@@ -3,7 +3,10 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      # Rilis stabil saja. Tag development seperti v1.9.6-dev.1
+      # diterbitkan manual sebagai prerelease, workflow ini tidak
+      # boleh menimpa asset patch development.
+      - "v[0-9]+.[0-9]+.[0-9]+"
 
 permissions:
   contents: write
