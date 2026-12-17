@@ -1038,6 +1038,25 @@ CLI: `agentctl security-mode` shows the mode.
 [y/N]. `agentctl security-mode free --yes` is the explicit
 owner confirmation form.
 
+### Performance v1.9.7
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/metrics/latency` | Stage latency avg median p50 p95 max last, detection counters, cache counters, audit queue. Status capability |
+| GET | `/state?refresh=true` | Bypass UI tree and ref cache for one snapshot |
+
+Flags `AVELO_OPTIMISTIC`, `AVELO_ADAPTIVE_SETTLE`, and
+`AVELO_PARALLEL_DETECT` default on and can be set to `0`.
+Counters include `targeted_revalidate_success`,
+`targeted_revalidate_failed`, `full_detect`, `cache_hit`,
+`cache_miss`, `ocr_timeout`, and `ocr_completed`.
+`AVELO_OCR_TIMEOUT_MS` caps OCR fallback, default 6000,
+clamped 1000 to 30000, 0 disables.
+Optimistic cache never clicks a cached ref by itself. The
+action response adds `performance.cache_hit`,
+`performance.targeted_revalidate`, `performance.revalidated`,
+`performance.verify_mode`, and `performance.total_ms`.
+
 ### Live State v1.9.6
 
 Pro Plan and Team Plan only. Free Plan gets `402` with

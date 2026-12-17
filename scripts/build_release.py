@@ -43,7 +43,7 @@ FORBIDDEN_DIRS = {
 ROOT_FILES = {"Start.bat", "menu.ps1", "README.md", "README.id.md",
               "LICENSE"}
 DOC_FILES = {"CHANGELOG.md", "SECURITY.md", "ROADMAP.md",
-             "BUILD-RUNTIME.md", "RELEASE-NOTES-v1.9.6.md"}
+             "BUILD-RUNTIME.md", "RELEASE-NOTES-v1.9.7.md"}
 ASSET_FILES = {"avelo-icon.png", "avelo-logo.png", "avelo-banner.png",
                # GIF logo Avelo untuk splash dan menu, dipertahankan
                # walau menambah ukuran paket.
@@ -53,7 +53,7 @@ ASSET_FILES = {"avelo-icon.png", "avelo-logo.png", "avelo-banner.png",
                # Logo agent dinamis menyusul di versi 2.0.
                "avelo-popup.png",
                # Diagram benchmark tiap versi untuk README.
-               "avelo-performance.png"}
+               "avelo-performance.png", "avelo-performance-v197.png"}
 FORBIDDEN_SUFFIXES = (".pid", ".log", ".jsonl", ".tmp", ".part", ".pyc")
 # Laporan internal dan screenshot benchmark lokal bukan isi paket.
 FORBIDDEN_ROOT_PREFIXES = ("LAPORAN-", "benchmark-",
@@ -156,6 +156,7 @@ def build(version: str, out_dir: Path, root: Path = ROOT) -> dict:
                 "app/custom-playbooks/example-notepad.yaml",
                 "app/team-playbooks/README.md", "app/audit_report.py",
                 "app/safety.py", "app/live_state.py",
+                "app/performance.py", "app/detection.py",
                 "app/crypto_hardening.py", "app/connor_client.py",
                 "app/avelo_mcp.py",
                 "docs/CUSTOM-PLAYBOOKS.md",
@@ -180,7 +181,8 @@ def build(version: str, out_dir: Path, root: Path = ROOT) -> dict:
         for name in ("agent.py", "menu.py", "agentctl.py",
                      "license_client.py", "avelo_core.py",
                      "update_checker.py", "dashboard.py", "safety.py",
-                     "live_state.py", "crypto_hardening.py",
+                     "live_state.py", "performance.py", "detection.py",
+                     "crypto_hardening.py",
                      "connor_client.py", "avelo_mcp.py",
                      "browser_cdp.py"):
             source = root / name

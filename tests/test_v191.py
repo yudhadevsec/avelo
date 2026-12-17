@@ -245,7 +245,7 @@ def pair_role(client, master, role, name, scopes=None):
 
 def test_api_rbac_roles_and_settings(tmp_path, monkeypatch):
     agent = load_agent(tmp_path, monkeypatch)
-    assert agent.VERSION == "1.9.6"
+    assert agent.VERSION == "1.9.7"
     monkeypatch.setattr(
         agent, "capture_jpeg_region",
         lambda quality=70, region=None: (b"\xff\xd8fake", {

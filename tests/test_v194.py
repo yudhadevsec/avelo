@@ -42,8 +42,8 @@ def license_config(tmp_path, monkeypatch):
 
 
 def test_version_194():
-    assert agent.VERSION == "1.9.6"
-    assert agentctl.VERSION == "1.9.6"
+    assert agent.VERSION == "1.9.7"
+    assert agentctl.VERSION == "1.9.7"
 
 
 def test_ed25519_rfc8032_vector():

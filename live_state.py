@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 import avelo_core
+import performance
 import safety
 
 SCHEMA = "avelo.live_state/1"
@@ -398,9 +399,17 @@ def _merge_regions(regions):
 
 def wait_settle(frame_provider, quiet_ms=250, timeout_ms=5000,
                 poll_ms=50, differ=None, sleep=time.sleep,
-                clock=time.monotonic):
+                clock=time.monotonic, adaptive=None):
     """Tunggu layar tenang. Timeout dilaporkan apa adanya."""
     differ = differ or FrameDiffer()
+    if adaptive is None:
+        adaptive = performance.flag("AVELO_ADAPTIVE_SETTLE", True)
+    if adaptive:
+        return performance.adaptive_settle(
+            frame_provider, differ=differ, timeout_ms=timeout_ms,
+            min_wait_ms=min(int(quiet_ms), 50),
+            poll_ms=min(int(poll_ms), 40), stable_frames=2,
+            sleep=sleep, clock=clock)
     quiet = max(0, int(quiet_ms)) / 1000.0
     timeout = max(0, min(int(timeout_ms), 120000)) / 1000.0
     poll = max(10, min(int(poll_ms), 5000)) / 1000.0
@@ -667,7 +676,9 @@ class LiveStateEngine:
                  executor=None, security_mode="balanced",
                  mask_provider=None,
                  clock=time.time, sleep=time.sleep,
-                 monotonic=time.monotonic):
+                 monotonic=time.monotonic,
+                 targeted_revalidator=None, async_verify=None,
+                 metrics=None):
         self.uia_provider = uia_provider
         self.cdp_provider = cdp_provider
         self.ocr_provider = ocr_provider
@@ -678,6 +689,13 @@ class LiveStateEngine:
         self.clock = clock
         self.sleep = sleep
         self.monotonic = monotonic
+        self.targeted_revalidator = targeted_revalidator
+        self.async_verify = async_verify
+        self.metrics = metrics or performance.METRICS
+        self.ref_cache = performance.RefCache(ttl=3.0, clock=monotonic)
+        self.tree_cache = performance.TreeCache(ttl=2.5, clock=monotonic)
+        self.last_async_verify = None
+        self._async_threads = []
         self.differ = FrameDiffer()
         self.agent_state = AgentState(clock=clock)
         self._lock = threading.Lock()
@@ -685,6 +703,25 @@ class LiveStateEngine:
         self._snapshots = {}
         self._order = []
         self._ocr_cache = []
+
+    def performance_stats(self):
+        return {
+            "flags": performance.flags(),
+            "ref_cache": self.ref_cache.stats(),
+            "tree_cache": self.tree_cache.stats(),
+            "latency": self.metrics.summary(),
+            "counters": performance.COUNTERS.summary(),
+            "ocr_timeout_ms": performance.ocr_timeout_ms(),
+            "last_async_verify": self.last_async_verify,
+        }
+
+    def flush_async_verify(self, timeout=5.0):
+        deadline = self.monotonic() + max(0.0, float(timeout))
+        for thread in list(self._async_threads):
+            thread.join(timeout=max(0.0, deadline - self.monotonic()))
+        self._async_threads = [t for t in self._async_threads
+                               if t.is_alive()]
+        return not self._async_threads
 
     def _mask_regions(self):
         regions = []
@@ -707,38 +744,68 @@ class LiveStateEngine:
             else "balanced"
 
     def _collect(self, sources, max_depth, max_elements,
-                 changed_regions, mask_regions=()):
+                 changed_regions, mask_regions=(),
+                 cache_allowed=False):
         raw_elements = []
         window = {}
         errors = []
         wanted = set(sources or ("uia", "cdp"))
+        cache_ok = bool(cache_allowed
+                        and performance.flag("AVELO_TREE_CACHE", True))
         if "uia" in wanted and self.uia_provider is not None:
-            try:
-                result = self.uia_provider(max_depth, max_elements)
-                if isinstance(result, dict):
-                    window = result.get("window") or {}
-                    raw_elements += list(result.get("elements") or [])
-                elif isinstance(result, list):
-                    raw_elements += result
-            except Exception as exc:
-                errors.append({"source": "uia",
-                               "error": _clean_text(exc, 200)})
+            key = ("uia", int(max_depth), int(max_elements))
+            cached = self.tree_cache.get(key) if cache_ok else None
+            if cached is not None:
+                window = cached.get("window") or {}
+                raw_elements += list(cached.get("elements") or [])
+            else:
+                try:
+                    result = self.uia_provider(max_depth, max_elements)
+                    if isinstance(result, dict):
+                        window = result.get("window") or {}
+                        found = list(result.get("elements") or [])
+                    elif isinstance(result, list):
+                        found = result
+                    else:
+                        found = []
+                    raw_elements += found
+                    self.tree_cache.put(
+                        key, {"window": window, "elements": found})
+                except Exception as exc:
+                    errors.append({"source": "uia",
+                                   "error": _clean_text(exc, 200)})
         if "cdp" in wanted and self.cdp_provider is not None:
-            try:
-                result = self.cdp_provider()
-                if isinstance(result, dict):
-                    if result.get("window"):
-                        window = window or result["window"]
-                    raw_elements += list(result.get("elements") or [])
-                    if result.get("error"):
-                        errors.append({"source": "cdp",
-                                       "error": _clean_text(
-                                           result["error"], 200)})
-                elif isinstance(result, list):
-                    raw_elements += result
-            except Exception as exc:
-                errors.append({"source": "cdp",
-                               "error": _clean_text(exc, 200)})
+            key = ("cdp",)
+            cached = self.tree_cache.get(key) if cache_ok else None
+            if cached is not None:
+                if cached.get("window"):
+                    window = window or cached["window"]
+                raw_elements += list(cached.get("elements") or [])
+            else:
+                try:
+                    result = self.cdp_provider()
+                    if isinstance(result, dict):
+                        if result.get("window"):
+                            window = window or result["window"]
+                        found = list(result.get("elements") or [])
+                        if result.get("error"):
+                            errors.append({"source": "cdp",
+                                           "error": _clean_text(
+                                               result["error"], 200)})
+                        else:
+                            self.tree_cache.put(
+                                key, {"window": result.get("window") or {},
+                                      "elements": found})
+                    elif isinstance(result, list):
+                        found = result
+                        self.tree_cache.put(
+                            key, {"window": {}, "elements": found})
+                    else:
+                        found = []
+                    raw_elements += found
+                except Exception as exc:
+                    errors.append({"source": "cdp",
+                                   "error": _clean_text(exc, 200)})
         ocr_info = None
         if "ocr" in wanted and self.ocr_provider is not None:
             # OCR hanya daerah berubah sesudah mask popup. Daerah
@@ -769,7 +836,19 @@ class LiveStateEngine:
                 raw_elements += list(self._ocr_cache)
             else:
                 try:
-                    fresh = self.ocr_provider(candidate) or []
+                    fresh, ocr_timed_out = \
+                        performance.run_with_ocr_timeout(
+                            lambda: self.ocr_provider(candidate))
+                    if ocr_timed_out:
+                        ocr_info["timeout"] = True
+                        ocr_info["timeout_ms"] = \
+                            performance.ocr_timeout_ms()
+                        errors.append({
+                            "source": "ocr",
+                            "error": "ocr_timeout %d ms"
+                                     % performance.ocr_timeout_ms()})
+                        fresh = []
+                    fresh = fresh or []
                     # Teks popup sendiri tidak pernah jadi elemen.
                     fresh = [item for item in fresh
                              if not any(_intersects(
@@ -788,9 +867,13 @@ class LiveStateEngine:
 
     def snapshot(self, sources=("uia", "cdp"), max_depth=8,
                  max_elements=MAX_ELEMENTS, include_marks=False,
-                 mark_limit=60, _internal=False):
+                 mark_limit=60, _internal=False, refresh=False):
+        started = self.monotonic()
         max_depth = max(1, min(int(max_depth), MAX_DEPTH))
         max_elements = max(1, min(int(max_elements), 2000))
+        if refresh:
+            self.tree_cache.invalidate()
+            self.ref_cache.invalidate()
         mask_regions = self._mask_regions()
         diff = {"changed_regions": [], "changed_ratio": 0.0,
                 "settled": True, "available": False}
@@ -803,7 +886,8 @@ class LiveStateEngine:
                     # Frame kedua sesaat sesudahnya yang memutuskan
                     # settle. Itu sebab Settings dan Notepad tenang
                     # dilaporkan settled false di benchmark.
-                    self.sleep(0.15)
+                    self.sleep(0.04 if performance.flag(
+                        "AVELO_ADAPTIVE_SETTLE", True) else 0.15)
                     second = self.differ.diff(self.frame_provider())
                     regions = _merge_regions(
                         list(diff["changed_regions"])
@@ -819,9 +903,19 @@ class LiveStateEngine:
             except Exception:
                 diff = {"changed_regions": [], "changed_ratio": 0.0,
                         "settled": True, "available": False}
+        cache_allowed = bool(
+            not refresh and diff.get("available")
+            and diff.get("settled")
+            and float(diff.get("changed_ratio") or 0) <= 0.003)
+        if diff.get("available") and not cache_allowed:
+            self.tree_cache.invalidate()
+        collect_started = self.monotonic()
         raw, window_raw, errors, ocr_info = self._collect(
             sources, max_depth, max_elements,
-            diff["changed_regions"], mask_regions)
+            diff["changed_regions"], mask_regions,
+            cache_allowed=cache_allowed)
+        self.metrics.record(
+            "detection", (self.monotonic() - collect_started) * 1000)
         window = _window_of(window_raw, [])
         ranked = []
         seen = set()
@@ -886,6 +980,12 @@ class LiveStateEngine:
             self._order.append(snapshot_id)
             while len(self._order) > HISTORY:
                 self._snapshots.pop(self._order.pop(0), None)
+        if performance.flag("AVELO_OPTIMISTIC", True):
+            for element in elements:
+                self.ref_cache.put(element, window.get("title") or "",
+                                   snapshot_id=snapshot_id)
+        self.metrics.record(
+            "snapshot", (self.monotonic() - started) * 1000)
         return snap if _internal else _public_snapshot(snap)
 
     def get_snapshot(self, snapshot_id):
@@ -986,9 +1086,91 @@ class LiveStateEngine:
             require_settled=require_settled, verify=verify,
             sources=sources)
 
+    def _targeted_fresh(self, previous, target):
+        """Revalidasi terarah. None berarti fallback snapshot penuh."""
+        if self.targeted_revalidator is None:
+            return None
+        try:
+            result = self.targeted_revalidator(dict(
+                target,
+                _window_title=previous["window"].get("title") or ""))
+        except Exception:
+            return None
+        if not isinstance(result, dict):
+            return None
+        raw = result.get("elements")
+        if raw is None and isinstance(result.get("element"), dict):
+            raw = [result["element"]]
+        if not isinstance(raw, list):
+            return None
+        elements = []
+        for index, item in enumerate(raw):
+            element = normalize_element(
+                item, index,
+                source=str((item or {}).get("source")
+                           or target.get("source") or "uia"))
+            element["ref"] = "e%d" % (index + 1)
+            elements.append(element)
+        return {
+            "snapshot_id": previous["snapshot_id"],
+            "window": _window_of(result.get("window") or {}, elements),
+            "elements": elements,
+            "settled": bool(result.get("settled", True)),
+            "changed_regions": result.get("changed_regions") or [],
+            "changed_ratio": result.get("changed_ratio") or 0.0,
+        }
+
+    def _start_async_verify(self, element, result, target,
+                            window_title):
+        if self.async_verify is None:
+            return False
+        def run():
+            started = self.monotonic()
+            try:
+                verdict = self.async_verify(
+                    dict(element), dict(result))
+                passed = bool(verdict.get("passed", verdict)
+                              if isinstance(verdict, dict) else verdict)
+                detail = "" if passed else "async verify failed"
+            except Exception as exc:
+                passed = False
+                detail = _clean_text(exc, 200)
+            self.metrics.record(
+                "verify", (self.monotonic() - started) * 1000)
+            self.last_async_verify = {
+                "passed": passed, "detail": detail,
+                "at": _now_iso(self.clock())}
+            if passed:
+                self.ref_cache.put(target, window_title)
+            else:
+                self.ref_cache.invalidate(target, window_title)
+                self.tree_cache.invalidate()
+        thread = threading.Thread(
+            target=run, name="avelo-async-verify", daemon=True)
+        self._async_threads.append(thread)
+        thread.start()
+        return True
+
     def _act_target(self, previous, target, action, value=None,
                     require_settled=True, verify=None, sources=None):
-        """Revalidasi sidik jari asal ke snapshot segar, lalu aksi."""
+        """Revalidasi sidik jari asal ke data segar, lalu aksi.
+
+        Jalur optimistic 1.9.7 hanya memakai cache untuk memilih
+        revalidasi terarah yang lebih murah. Klik tetap menunggu
+        fingerprint, bounds, jendela, dan settle cocok pada data
+        segar. Cache sendiri tidak pernah mengklik.
+        """
+        act_started = self.monotonic()
+        optimistic = performance.flag("AVELO_OPTIMISTIC", True)
+        cached = self.ref_cache.get(
+            target, previous["window"].get("title") or "") \
+            if optimistic else None
+        cache_hit = bool(cached and cached.bounds == target["bounds"]
+                         and cached.fingerprint
+                         == target["fingerprint"])
+        if optimistic:
+            performance.COUNTERS.inc(
+                "cache_hit" if cache_hit else "cache_miss")
         if target.get("elevated") or \
                 previous["window"].get("elevated"):
             return self._error(
@@ -1002,14 +1184,51 @@ class LiveStateEngine:
             (target["source"],)
             if target.get("source") in ("uia", "cdp", "ocr")
             else ("uia",))
-        fresh = self.snapshot(sources=fresh_sources, _internal=True)
+        revalidate_started = self.monotonic()
+        fresh = self._targeted_fresh(previous, target) \
+            if cache_hit and sources is None else None
+        targeted = fresh is not None
+        if cache_hit and not targeted:
+            performance.COUNTERS.inc("targeted_revalidate_failed")
+        if fresh is None:
+            performance.COUNTERS.inc("full_detect")
+            fresh = self.snapshot(sources=fresh_sources,
+                                  _internal=True)
+        self.metrics.record(
+            "revalidate",
+            (self.monotonic() - revalidate_started) * 1000)
         if fresh["window"].get("elevated"):
+            performance.COUNTERS.inc("targeted_revalidate_failed") if targeted else None
             return self._error(
                 "blocked_elevated",
                 "Jendela aktif sekarang jendela admin.",
                 snapshot_id=fresh["snapshot_id"])
         candidates = [e for e in fresh["elements"]
                       if e["fingerprint"] == target["fingerprint"]]
+        if targeted and len(candidates) != 1:
+            # Uji Windows 17 Des 2026: jalur targeted dan snapshot
+            # bisa memberi runtime_id atau window_title berbeda
+            # untuk elemen yang sama, fingerprint jadi beda dan
+            # klik sah ditolak stale_ref. Targeted yang tidak
+            # menemukan tepat satu kandidat bukan bukti elemen
+            # hilang. Jatuh ke snapshot penuh, keputusan stale,
+            # ambiguous, dan klik tetap dari data segar penuh.
+            performance.COUNTERS.inc("targeted_revalidate_failed")
+            performance.COUNTERS.inc("full_detect")
+            targeted = False
+            fresh = self.snapshot(sources=fresh_sources,
+                                  _internal=True)
+            self.metrics.record(
+                "revalidate",
+                (self.monotonic() - revalidate_started) * 1000)
+            if fresh["window"].get("elevated"):
+                return self._error(
+                    "blocked_elevated",
+                    "Jendela aktif sekarang jendela admin.",
+                    snapshot_id=fresh["snapshot_id"])
+            candidates = [e for e in fresh["elements"]
+                          if e["fingerprint"]
+                          == target["fingerprint"]]
         if not candidates:
             # Nama dan peran sama di tempat lain bukan elemen yang sama.
             same_name = [e for e in fresh["elements"]
@@ -1017,28 +1236,40 @@ class LiveStateEngine:
                          and e["role"] == target["role"]
                          and e["source"] == target["source"]]
             if len(same_name) > 1:
+                performance.COUNTERS.inc("targeted_revalidate_failed") if targeted else None
                 return self._error(
                     "ambiguous",
                     "Elemen berubah dan kandidat pengganti lebih "
                     "dari satu. Tidak ditebak.",
                     candidates=[e["ref"] for e in same_name],
                     snapshot_id=fresh["snapshot_id"])
+            performance.COUNTERS.inc("targeted_revalidate_failed") if targeted else None
             return self._error(
                 "stale_ref",
                 "Elemen sudah berubah atau hilang sejak snapshot.",
                 snapshot_id=fresh["snapshot_id"])
         if len(candidates) > 1:
+            performance.COUNTERS.inc("targeted_revalidate_failed") if targeted else None
             return self._error(
                 "ambiguous",
                 "Kandidat elemen lebih dari satu. Tidak ditebak.",
                 candidates=[e["ref"] for e in candidates],
                 snapshot_id=fresh["snapshot_id"])
         element = candidates[0]
+        if element["bounds"] != target["bounds"]:
+            self.ref_cache.invalidate(
+                target, previous["window"].get("title") or "")
+            performance.COUNTERS.inc("targeted_revalidate_failed") if targeted else None
+            return self._error(
+                "stale_ref", "Bounds elemen sudah berubah.",
+                snapshot_id=fresh["snapshot_id"])
         if element.get("occluded"):
+            performance.COUNTERS.inc("targeted_revalidate_failed") if targeted else None
             return self._error(
                 "stale_ref", "Elemen tertutup jendela lain.",
                 snapshot_id=fresh["snapshot_id"])
         if element.get("elevated"):
+            performance.COUNTERS.inc("targeted_revalidate_failed") if targeted else None
             return self._error(
                 "blocked_elevated", "Target jendela admin.",
                 snapshot_id=fresh["snapshot_id"])
@@ -1062,16 +1293,20 @@ class LiveStateEngine:
             if bounds["w"] and bounds["h"] and any(
                     _intersects(target_area, r)
                     for r in fresh["changed_regions"]):
+                performance.COUNTERS.inc("targeted_revalidate_failed") if targeted else None
                 return self._error(
                     "not_settled",
                     "Daerah elemen masih bergerak. "
                     "Tunggu settle lalu coba lagi.",
                     snapshot_id=fresh["snapshot_id"])
+        if targeted:
+            performance.COUNTERS.inc("targeted_revalidate_success")
         if self.executor is None:
             return self._error(
                 "not_available",
                 "Executor aksi belum disambungkan di host ini.")
         self.agent_state.set("working", detail=action)
+        action_started = self.monotonic()
         try:
             result = self.executor(element, action, value)
         except Exception as exc:
@@ -1079,6 +1314,8 @@ class LiveStateEngine:
             return self._error("action_failed",
                                _clean_text(exc, 300),
                                snapshot_id=fresh["snapshot_id"])
+        self.metrics.record(
+            "action", (self.monotonic() - action_started) * 1000)
         if not isinstance(result, dict):
             result = {"ok": bool(result)}
         if result.get("ok") is False:
@@ -1118,9 +1355,30 @@ class LiveStateEngine:
             if isinstance(result.get("diagnosis"), dict):
                 out["diagnosis"] = result["diagnosis"]
             return out
+        # Verifikasi sinkron di atas tetap menentukan ok. Async
+        # verify hanya pemeriksaan hasil tambahan; gagalnya
+        # membatalkan cache dan tercatat, bukan mengklik ulang.
+        async_started = False
+        if verify is None and action != "set_text":
+            async_started = self._start_async_verify(
+                element, result, target,
+                previous["window"].get("title") or "")
+        if optimistic and not async_started:
+            self.ref_cache.put(
+                target, previous["window"].get("title") or "",
+                snapshot_id=fresh["snapshot_id"])
+        total_ms = (self.monotonic() - act_started) * 1000
+        self.metrics.record("total", total_ms)
         return {"ok": True, "action": action, "element": element,
                 "snapshot_id": fresh["snapshot_id"],
-                "result": result, "verifier": verdict}
+                "result": result, "verifier": verdict,
+                "performance": {
+                    "cache_hit": cache_hit,
+                    "targeted_revalidate": targeted,
+                    "revalidated": True,
+                    "verify_mode": "async" if async_started else "sync",
+                    "total_ms": round(total_ms, 1),
+                }}
 
     def act_batch(self, snapshot_id, actions, stop_on_error=True):
         """Batch aksi ref dengan verifikasi tiap langkah.
@@ -1191,12 +1449,16 @@ class LiveStateEngine:
                 self._mask_regions()
                 # attempts dan elapsed dari wait_settle apa adanya,
                 # bukan ditimpa hitungan luar yang selalu 1.
-                return wait_settle(
+                settled = wait_settle(
                     self.frame_provider,
                     quiet_ms=int(condition.get("quiet_ms") or 250),
                     timeout_ms=int(timeout * 1000),
                     poll_ms=int(poll * 1000), differ=self.differ,
-                    sleep=self.sleep, clock=self.monotonic)
+                    sleep=self.sleep, clock=self.monotonic,
+                    adaptive=condition.get("adaptive"))
+                self.metrics.record(
+                    "settle", settled.get("elapsed_ms") or 0)
+                return settled
             snap = self.snapshot(sources=sources)
             matched = self._match_condition(snap, condition)
             if matched is not None:

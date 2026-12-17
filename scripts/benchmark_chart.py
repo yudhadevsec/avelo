@@ -1,77 +1,32 @@
-"""Diagram benchmark Avelo, clean dan clear, bisa dipakai ulang.
+"""Diagram benchmark Avelo v1.9.7 lawan v1.9.6, clean dan clear.
 
-Tiap versi: ganti angka di DATA dengan hasil benchmark asli,
-jalankan script ini, chart assets/avelo-performance.png terbarui.
-Angka hanya dari bukti benchmark nyata, jangan invent.
+Angka hanya dari bukti benchmark nyata di
+BENCHMARK-WINDOWS-1.9.7.md (laptop Windows DESKTOP-3BNK6TC,
+17 Desember 2026) dan angka tercatat v1.9.6. Jangan invent.
+Kegagalan awal targeted dan metode ukur yang berbeda
+ditulis apa adanya di chart.
 
 Pakai: python scripts/benchmark_chart.py
 Butuh Pillow, hanya untuk membuat chart, bukan runtime Avelo.
+Hasil: assets/avelo-performance-v197.png
+Chart v1.9.6 lama tetap di assets/avelo-performance.png.
 """
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "assets" / "avelo-performance.png"
-
-DATA = {
-    "title": "Avelo benchmark: v1.9.6 live state vs earlier versions",
-    "subtitle": ("Real Windows laptop DESKTOP-3BNK6TC, 15 Dec 2026. "
-                 "Honest numbers, including failures."),
-    # Panel 1: waktu uji ulang 1.9.6, detik.
-    "times": [
-        ("Snapshot Explorer (98 el)", 2.70),
-        ("Snapshot Settings (91 el)", 2.81),
-        ("Snapshot Notepad (39 el)", 2.47),
-        ("Doctor 10/10", 2.19),
-        ("Click ref", 2.79),
-        ("Delta read", 2.35),
-        ("Wait settle", 0.39),
-        ("OCR, no changed region", 1.34),
-        ("Stale ref rejected", 0.92),
-    ],
-    # Panel 2: payload snapshot lawan delta, byte.
-    "payloads": [
-        ("Explorer snapshot", 19343),
-        ("Settings snapshot", 17158),
-        ("Notepad snapshot", 8151),
-        ("Delta", 722),
-    ],
-    # Panel 3: sebelum lawan sesudah perbaikan 1.9.6.
-    # (label, sebelum, sesudah, satuan)
-    "before_after": [
-        ("Explorer payload", 34386, 19343, "byte"),
-        ("Delta payload", 1452, 722, "byte"),
-        ("OCR region time*", 12.69, 1.34, "s"),
-    ],
-    # Panel 4: akurasi dan hasil uji antar versi, persen.
-    "accuracy": [
-        ("OCR click v1.9.2 first", 5, 10),
-        ("OCR click v1.9.2 fix 1", 8, 10),
-        ("OCR click v1.9.2 fix 2", 9, 10),
-        ("OCR click v1.9.2 final", 10, 10),
-        ("Brutal benchmark", 13, 15),
-        ("10-step v1.9.5", 10, 10),
-        ("Live state v1.9.6 first", 15, 16),
-    ],
-    "notes": [
-        "Region screenshot v1.9.1: 44% faster, 88% smaller than full screenshot. "
-        "General GUI v1.9.1: 77 actions in 89.2 s. Drag 1.4 to 1.6 s.",
-        "Test suite: v1.9.5 264 passed. v1.9.6 358 passed (see README).",
-        "*OCR before read 128 elements across the window. After: no changed "
-        "region, 0 elements. Different conditions, not a pure speed claim.",
-        "set_text content matched exactly on Windows, API gave a false "
-        "verify_failed. Fixed in tests, Windows retest still pending.",
-    ],
-}
+OUT = ROOT / "assets" / "avelo-performance-v197.png"
 
 W, H = 1680, 1080
 BLUE = (37, 99, 235)
+BLUE_SOFT = (147, 197, 253)
 GRAY = (156, 163, 175)
 LIGHT = (229, 231, 235)
 BLACK = (17, 24, 39)
 MUTED = (75, 85, 99)
 WHITE = (255, 255, 255)
+RED = (220, 38, 38)
 
 
 def font(size, bold=False):
@@ -96,123 +51,173 @@ def panel(draw, box, title):
     draw.rounded_rectangle(box, radius=14, outline=LIGHT, width=2)
     draw.text((x0 + 24, y0 + 18), title, font=font(25, bold=True),
               fill=BLACK)
-    return x0 + 24, y0 + 64, x1 - 24, y1 - 20
+    return x0 + 24, y0 + 68, x1 - 24, y1 - 20
 
 
-def bars(draw, box, rows, fmt, max_value=None):
-    """Bar horizontal sederhana: label kiri, bar, nilai kanan."""
-    x0, y0, x1, y1 = box
-    label_w = 300
-    value_w = 130
-    bar_x0 = x0 + label_w
-    bar_x1 = x1 - value_w
-    top = max_value or max(v for _l, v in rows)
-    step = (y1 - y0) / len(rows)
-    bar_h = min(30, step - 12)
-    for i, (label, value) in enumerate(rows):
-        cy = y0 + step * i + step / 2
-        draw.text((x0, cy), label, font=font(21), fill=BLACK,
-                  anchor="lm")
+def hbar(draw, x0, cy, bar_x0, bar_x1, label, value, top, color,
+         value_text, bar_h=34):
+    draw.text((x0, cy), label, font=font(21), fill=BLACK, anchor="lm")
+    draw.rounded_rectangle(
+        (bar_x0, cy - bar_h / 2, bar_x1, cy + bar_h / 2),
+        radius=6, fill=LIGHT)
+    width = (bar_x1 - bar_x0) * value / top if top else 0
+    if width > 8:
         draw.rounded_rectangle(
-            (bar_x0, cy - bar_h / 2, bar_x1, cy + bar_h / 2),
-            radius=6, fill=LIGHT)
-        width = (bar_x1 - bar_x0) * value / top if top else 0
-        if width > 8:
-            draw.rounded_rectangle(
-                (bar_x0, cy - bar_h / 2, bar_x0 + width,
-                 cy + bar_h / 2), radius=6, fill=BLUE)
-        draw.text((bar_x1 + 14, cy), fmt(value), font=font(21),
-                  fill=BLACK, anchor="lm")
+            (bar_x0, cy - bar_h / 2, bar_x0 + width, cy + bar_h / 2),
+            radius=6, fill=color)
+    draw.text((bar_x1 + 14, cy), value_text, font=font(21, bold=True),
+              fill=BLACK, anchor="lm")
 
 
-def before_after(draw, box, rows):
-    x0, y0, x1, y1 = box
-    draw.text((x0 + 300, y0 - 6), "before", font=font(19),
+def legend(draw, x, y):
+    draw.rectangle((x, y - 8, x + 20, y + 8), fill=GRAY)
+    draw.text((x + 28, y), "v1.9.6 / early", font=font(19),
               fill=MUTED, anchor="lm")
-    draw.rectangle((x0 + 372, y0 - 14, x0 + 392, y0 + 2), fill=GRAY)
-    draw.text((x0 + 470, y0 - 6), "after", font=font(19),
+    draw.rectangle((x + 215, y - 8, x + 235, y + 8), fill=BLUE)
+    draw.text((x + 243, y), "v1.9.7 final", font=font(19),
               fill=MUTED, anchor="lm")
-    draw.rectangle((x0 + 532, y0 - 14, x0 + 552, y0 + 2), fill=BLUE)
-    label_w, value_w = 300, 210
-    bar_x0, bar_x1 = x0 + label_w, x1 - value_w
-    step = (y1 - y0 - 24) / len(rows)
-    for i, (label, before, after, unit) in enumerate(rows):
-        cy = y0 + 24 + step * i + step / 2
-        draw.text((x0, cy), label, font=font(21), fill=BLACK,
-                   anchor="lm")
-        top = max(before, after)
-        for j, (value, color) in enumerate(
-                ((before, GRAY), (after, BLUE))):
-            by = cy - 26 + j * 30
-            draw.rounded_rectangle(
-                (bar_x0, by, bar_x1, by + 22), radius=6, fill=LIGHT)
-            width = (bar_x1 - bar_x0) * value / top
-            draw.rounded_rectangle(
-                (bar_x0, by, bar_x0 + width, by + 22),
-                radius=6, fill=color)
-        fmt = (lambda v: "%s %s" % (format(int(v), ","), unit)
-               if unit == "byte" else "%.2f %s" % (v, unit))
-        draw.text((bar_x1 + 14, cy - 15), fmt(before),
-                   font=font(20), fill=MUTED, anchor="lm")
-        draw.text((bar_x1 + 14, cy + 15), fmt(after),
-                   font=font(20, bold=True), fill=BLACK, anchor="lm")
 
 
 def main():
     img = Image.new("RGB", (W, H), WHITE)
     draw = ImageDraw.Draw(img)
-    draw.text((48, 40), DATA["title"], font=font(38, bold=True),
-              fill=BLACK)
-    draw.text((48, 94), DATA["subtitle"], font=font(23), fill=MUTED)
+    draw.text((48, 38),
+              "Avelo benchmark: v1.9.7 vs v1.9.6",
+              font=font(38, bold=True), fill=BLACK)
+    draw.text((48, 92),
+              "Real Windows laptop DESKTOP-3BNK6TC, 17 Dec 2026. "
+              "Honest numbers, including the early targeted failure.",
+              font=font(23), fill=MUTED)
 
-    left, right = 48, W - 48
-    mid = W // 2
-    top, bottom = 148, 880
+    left, right, mid = 48, W - 48, W // 2
+    top, bottom = 148, 848
     half_y = (top + bottom) // 2
 
+    # Panel 1: waktu act. Metode beda, ditandai bintang.
     box = panel(draw, (left, top, mid - 12, half_y - 12),
-                "v1.9.6 time, seconds (lower is better)")
-    bars(draw, box, DATA["times"], lambda v: "%.2f s" % v)
-
-    box = panel(draw, (mid + 12, top, right, half_y - 12),
-                "v1.9.6 payload, bytes (lower is better)")
-    bars(draw, box, DATA["payloads"],
-         lambda v: "%s B" % format(int(v), ","))
-
-    box = panel(draw, (left, half_y + 12, mid - 12, bottom),
-                "v1.9.6 before vs after fixes")
-    before_after(draw, box, DATA["before_after"])
-
-    box = panel(draw, (mid + 12, half_y + 12, right, bottom),
-                "Accuracy by version (higher is better)")
-    rows = [(label, 100.0 * got / total)
-            for label, got, total in DATA["accuracy"]]
-    labels = {label: "%d/%d" % (got, total)
-              for label, got, total in DATA["accuracy"]}
+                "Act time, ms (lower is better)")
     x0, y0, x1, y1 = box
-    label_w, value_w = 300, 160
-    bar_x0, bar_x1 = x0 + label_w, x1 - value_w
-    step = (y1 - y0) / len(rows)
-    bar_h = min(30, step - 12)
-    for i, (label, pct) in enumerate(rows):
-        cy = y0 + step * i + step / 2
+    bar_x0, bar_x1 = x0 + 300, x1 - 190
+    rows = [
+        ("Early fallback median*", 3884, GRAY, "3,884 client*"),
+        ("Targeted median", 1820, BLUE, "1,820 server"),
+        ("Targeted p95", 2125, BLUE_SOFT, "2,125 server"),
+    ]
+    for i, (label, value, color, text) in enumerate(rows):
+        hbar(draw, x0, y0 + 34 + i * 72, bar_x0, bar_x1,
+             label, value, 4200, color, text)
+    # Garis target 150 ms: jauh di kiri median, tidak tercapai.
+    tx = bar_x0 + (bar_x1 - bar_x0) * 150 / 4200
+    for yy in range(int(y0 + 8), int(y0 + 210), 14):
+        draw.line((tx, yy, tx, yy + 8), fill=RED, width=3)
+    draw.line((x0, y1 - 18, x0 + 34, y1 - 18), fill=RED, width=3)
+    draw.text((x0 + 44, y1 - 18),
+              "150 ms target: not met. Median is 1,820 ms.",
+              font=font(20, bold=True), fill=RED, anchor="lm")
+
+    # Panel 2: counter targeted success.
+    box = panel(draw, (mid + 12, top, right, half_y - 12),
+                "Targeted revalidation success (higher is better)")
+    x0, y0, x1, y1 = box
+    bar_x0, bar_x1 = x0 + 300, x1 - 190
+    hbar(draw, x0, y0 + 44, bar_x0, bar_x1,
+         "1.9.7 early build", 0, 12, GRAY, "0 success")
+    hbar(draw, x0, y0 + 116, bar_x0, bar_x1,
+         "1.9.7 final", 11, 12, BLUE, "11 success")
+    draw.text((x0, y0 + 182),
+              "Final: clicks 10/10, failed 0, full_detect 0.",
+              font=font(20), fill=BLACK, anchor="lm")
+    draw.text((x0, y1 - 18),
+              "11 = 10 clicks + 1 set_text. Early: fallback only.",
+              font=font(20), fill=MUTED, anchor="lm")
+
+    # Panel 3: Doctor dan suite tes, bar berpasangan per baris.
+    box = panel(draw, (left, half_y + 12, mid - 12, bottom),
+                "Doctor checks and test suite (higher is better)")
+    x0, y0, x1, y1 = box
+    legend(draw, x0, y0 + 6)
+    bar_x0, bar_x1 = x0 + 300, x1 - 120
+    pairs = [
+        ("Doctor checks", 14, 15),
+        ("Tests passed", 358, 374),
+    ]
+    for i, (label, before, after) in enumerate(pairs):
+        cy = y0 + 74 + i * 108
         draw.text((x0, cy), label, font=font(21), fill=BLACK,
                    anchor="lm")
-        draw.rounded_rectangle(
-            (bar_x0, cy - bar_h / 2, bar_x1, cy + bar_h / 2),
-            radius=6, fill=LIGHT)
-        width = (bar_x1 - bar_x0) * pct / 100.0
-        draw.rounded_rectangle(
-            (bar_x0, cy - bar_h / 2, bar_x0 + width, cy + bar_h / 2),
-            radius=6, fill=BLUE)
-        draw.text((bar_x1 + 14, cy),
-                  "%s  %d%%" % (labels[label], round(pct)),
-                  font=font(21), fill=BLACK, anchor="lm")
+        top_v = max(before, after)
+        for j, (value, color) in enumerate(
+                ((before, GRAY), (after, BLUE))):
+            by = cy - 34 + j * 38
+            draw.rounded_rectangle(
+                (bar_x0, by, bar_x1, by + 26), radius=6, fill=LIGHT)
+            width = (bar_x1 - bar_x0) * value / top_v
+            draw.rounded_rectangle(
+                (bar_x0, by, bar_x0 + width, by + 26),
+                radius=6, fill=color)
+            draw.text((bar_x1 + 14, by + 13), str(value),
+                      font=font(21, bold=True), fill=BLACK,
+                      anchor="lm")
 
-    y = bottom + 28
-    for note in DATA["notes"]:
-        draw.text((48, y), note, font=font(20), fill=MUTED)
-        y += 34
+    # Panel 4: delta payload, titik lawan rentang.
+    box = panel(draw, (mid + 12, half_y + 12, right, bottom),
+                "Delta payload, bytes (lower is better)")
+    x0, y0, x1, y1 = box
+    bar_x0, bar_x1 = x0 + 300, x1 - 190
+    scale = 800.0
+
+    def dx(value):
+        return bar_x0 + (bar_x1 - bar_x0) * value / scale
+
+    cy = y0 + 52
+    draw.text((x0, cy), "v1.9.6 delta", font=font(21), fill=BLACK,
+               anchor="lm")
+    draw.rounded_rectangle((bar_x0, cy - 17, bar_x1, cy + 17),
+                           radius=6, fill=LIGHT)
+    draw.ellipse((dx(722) - 11, cy - 11, dx(722) + 11, cy + 11),
+                 fill=GRAY)
+    draw.text((bar_x1 + 14, cy), "722 B", font=font(21, bold=True),
+              fill=BLACK, anchor="lm")
+
+    cy = y0 + 124
+    draw.text((x0, cy), "v1.9.7 delta range", font=font(21),
+               fill=BLACK, anchor="lm")
+    draw.rounded_rectangle((bar_x0, cy - 17, bar_x1, cy + 17),
+                           radius=6, fill=LIGHT)
+    draw.rounded_rectangle((dx(711), cy - 11, dx(752), cy + 11),
+                           radius=6, fill=BLUE)
+    for cap in (711, 752):
+        draw.line((dx(cap), cy - 20, dx(cap), cy + 20),
+                  fill=BLUE, width=4)
+    draw.text((bar_x1 + 14, cy), "711-752 B",
+              font=font(21, bold=True), fill=BLACK, anchor="lm")
+
+    for tick in (0, 400, 800):
+        draw.text((dx(tick), y0 + 168), str(tick), font=font(18),
+                  fill=MUTED, anchor="mm")
+    draw.text((x0, y1 - 18),
+              "Essentially unchanged. No delta size claim.",
+              font=font(20), fill=MUTED, anchor="lm")
+
+    notes = [
+        "* Methods differ: early fallback median was client-side incl. "
+        "proxy; targeted median/p95 are server totals. Not a pure "
+        "speedup ratio.",
+        "Early failure: targeted success stayed 0; clicks first failed "
+        "stale_ref 10/10 with zero clicks, then passed via "
+        "full-snapshot fallback.",
+        "Fix: targeted revalidation on the foreground UI Automation "
+        "tree, strict identity matching. Final clicks 10/10, "
+        "counter success 11.",
+        "Doctor 15/15, stale_ref zero clicks, clean audit: proven "
+        "earlier 17 Dec before the targeted fix, not repeated in "
+        "the final session.",
+    ]
+    y = bottom + 30
+    for note in notes:
+        draw.text((48, y), note, font=font(19), fill=MUTED)
+        y += 36
+
     OUT.parent.mkdir(parents=True, exist_ok=True)
     img.save(OUT)
     print("chart:", OUT, img.size)

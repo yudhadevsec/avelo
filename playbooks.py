@@ -565,6 +565,23 @@ PLAYBOOK_API_VERSION = "avelo.dev/v1"
 DETECTION_PATHS = ("direct", "cdp", "ui_tree", "ocr",
                    "region_screenshot", "screenshot")
 CUSTOM_EXTENSIONS = (".json", ".yaml", ".yml")
+
+
+def detection_layers_for_playbook(book: dict,
+                                  proven_path: str = "") -> list[str]:
+    """Urutan deteksi playbook, fast lane hanya jalur terbukti.
+
+    Fast lane melewati OCR dan CDP hanya bila tuning.fast_lane
+    true dan proven_path adalah direct atau ui_tree yang sudah
+    berhasil pada langkah yang sama. Screenshot tetap manual.
+    """
+    order = [str(item) for item in book.get("detection_order") or []
+             if str(item) in DETECTION_PATHS]
+    tuning = book.get("tuning") or {}
+    if tuning.get("fast_lane") is True and proven_path in (
+            "direct", "ui_tree"):
+        return [proven_path]
+    return order
 _SECRET_KEYS = {"password", "token", "secret", "api_key", "apikey",
                 "otp", "credential", "credentials"}
 
@@ -878,6 +895,9 @@ def validate_playbook_schema(data: dict) -> list[str]:
                 problems.append(
                     "tuning.preferred_detection tidak dikenal: %s"
                     % preferred)
+            fast_lane = tuning.get("fast_lane")
+            if fast_lane is not None and not isinstance(fast_lane, bool):
+                problems.append("tuning.fast_lane harus boolean")
     for secret in _find_secret_keys(data):
         problems.append(
             "field rahasia tidak boleh di playbook: %s" % secret)

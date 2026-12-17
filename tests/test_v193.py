@@ -24,8 +24,8 @@ import verify
 
 
 def test_version_193():
-    assert agent.VERSION == "1.9.6"
-    assert agentctl.VERSION == "1.9.6"
+    assert agent.VERSION == "1.9.7"
+    assert agentctl.VERSION == "1.9.7"
 
 
 # --- Update checker ---

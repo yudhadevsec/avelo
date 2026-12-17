@@ -46,6 +46,7 @@ import i18n
 import license_client
 import live_state
 import navigation
+import performance
 import ocr_windows
 import playbooks
 import rbac
@@ -55,7 +56,7 @@ import ui_automation
 import update_checker
 import verify as visual_verify
 
-VERSION = "1.9.6"
+VERSION = "1.9.7"
 BASE_DIR = Path(__file__).resolve().parent
 IS_WINDOWS = platform.system() == "Windows"
 STARTED_AT = time.time()
@@ -372,6 +373,40 @@ def _redact(text: str) -> str:
     return text[:500]
 
 
+_AUDIT_WRITER = None
+_AUDIT_WRITER_LOCK = threading.Lock()
+
+
+def _write_audit_entry(entry: dict) -> None:
+    with AUDIT_FILE.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    avelo_core.append_log(
+        BASE_DIR / "avelo.log",
+        "WARN" if entry.get("result") not in ("ok", "passed")
+        else "INFO",
+        entry.get("action") or "", entry.get("agent") or "",
+        entry.get("result") or "ok", entry.get("detail") or "")
+
+
+def _audit_writer():
+    global _AUDIT_WRITER
+    with _AUDIT_WRITER_LOCK:
+        if _AUDIT_WRITER is None:
+            _AUDIT_WRITER = performance.AsyncAuditWriter(
+                AUDIT_FILE,
+                on_error=lambda exc: log.warning(
+                    "Audit log tidak bisa ditulis: %s", exc),
+                writer=_write_audit_entry)
+        return _AUDIT_WRITER
+
+
+def flush_audit(timeout: float = 10.0) -> bool:
+    """Flush audit async. Wajib sebelum baca audit dan shutdown."""
+    if _AUDIT_WRITER is None:
+        return True
+    return _AUDIT_WRITER.flush(timeout=timeout)
+
+
 def audit(action: str, agent: str, task: str, source: str, detail: str = "", result: str = "ok") -> None:
     entry = {
         "time": _now_iso(),
@@ -383,14 +418,12 @@ def audit(action: str, agent: str, task: str, source: str, detail: str = "", res
         "result": result,
     }
     try:
-        with AUDIT_FILE.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        if performance.flag("AVELO_ASYNC_AUDIT", True):
+            _audit_writer().write(entry)
+        else:
+            _write_audit_entry(entry)
     except OSError as exc:
         log.warning("Audit log tidak bisa ditulis: %s", exc)
-    avelo_core.append_log(
-        BASE_DIR / "avelo.log",
-        "WARN" if result not in ("ok", "passed") else "INFO",
-        action, agent, result, detail)
     # Popup status dinamis: keterangan mengikuti aksi terakhir
     # agent yang sedang bekerja, real-time. Aksi sesudah release
     # tidak memunculkan popup lagi (dijaga di update_activity).
@@ -483,13 +516,42 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+_CLIENTS_CACHE = {"signature": None, "clients": []}
+_CLIENTS_CACHE_LOCK = threading.Lock()
+
+
+def _clients_cached() -> list:
+    """Cache parse clients.json saja, bukan keputusan izin.
+
+    Signature mtime dan ukuran file. Disabled, expiry, role,
+    scope, HMAC, nonce, RBAC, dan Jenis Izin tetap dicek tiap
+    request dari record hasil parse ini.
+    """
+    try:
+        stat = CLIENTS_FILE.stat()
+        signature = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        signature = None
+    with _CLIENTS_CACHE_LOCK:
+        if signature is not None and \
+                _CLIENTS_CACHE["signature"] == signature:
+            return list(_CLIENTS_CACHE["clients"])
+    clients = _read_json_file(CLIENTS_FILE).get("clients") or []
+    clients = [dict(item) for item in clients
+               if isinstance(item, dict)]
+    with _CLIENTS_CACHE_LOCK:
+        _CLIENTS_CACHE["signature"] = signature
+        _CLIENTS_CACHE["clients"] = clients
+    return list(clients)
+
+
 def _client_record(supplied: str):
     # Hash lama dan hash domain-separated record baru sama-sama
     # diterima untuk Bearer loopback pemilik. Signing memakai kunci
     # turunan token, bukan hash ini.
     digests = (_token_hash(supplied), hashlib.sha256(
         b"avelo-token-hash-v1\0" + supplied.encode()).hexdigest())
-    clients = _read_json_file(CLIENTS_FILE).get("clients") or []
+    clients = _clients_cached()
     for client in clients:
         if isinstance(client, dict) and any(
                 secrets.compare_digest(
@@ -558,7 +620,7 @@ def _signed_record(key_id_value: str):
         return ({"name": "Owner", "kind": "master", "role": "owner",
                  "scopes": sorted(task_engine.SCOPES)},
                 crypto_hardening.signing_key(AGENT_TOKEN))
-    clients = _read_json_file(CLIENTS_FILE).get("clients") or []
+    clients = _clients_cached()
     for client in clients:
         if not isinstance(client, dict):
             continue
@@ -3250,10 +3312,20 @@ def _detect_find(req: DetectRequest) -> dict:
             text=req.text, region=req.resolved_region(), exact=req.exact))
         return {"matches": result.get("candidates") or []}
 
-    return detection.layered_find(
-        req.text, exact=req.exact, occurrence=req.occurrence,
-        layers=req.layers, cdp_provider=cdp_provider,
-        ui_provider=ui_provider, ocr_provider=ocr_provider)
+    started = time.monotonic()
+    if performance.flag("AVELO_PARALLEL_DETECT", True):
+        result = detection.parallel_layered_find(
+            req.text, exact=req.exact, occurrence=req.occurrence,
+            layers=req.layers, cdp_provider=cdp_provider,
+            ui_provider=ui_provider, ocr_provider=ocr_provider)
+    else:
+        result = detection.layered_find(
+            req.text, exact=req.exact, occurrence=req.occurrence,
+            layers=req.layers, cdp_provider=cdp_provider,
+            ui_provider=ui_provider, ocr_provider=ocr_provider)
+    performance.METRICS.record(
+        "detection", (time.monotonic() - started) * 1000)
+    return result
 
 
 def _click_detection(result: dict) -> dict:
@@ -3593,6 +3665,7 @@ def emergency_stop_trigger(req: EmergencyStopRequest, request: Request,
             _session_active = None
     audit("emergency_stop", auth.get("name") or "Owner", "",
           _client_ip(request), req.reason[:200], result="blocked")
+    flush_audit()
     return {"ok": True, **status, "hotkey": safety.HOTKEY_LABEL}
 
 
@@ -3653,11 +3726,42 @@ def doctor(auth: dict = Depends(require_capability("status"))):
         {"name": "transport", "ok": BIND_MODE == "tailscale",
          "detail": ("Tailscale WireGuard" if BIND_MODE == "tailscale"
                     else BIND_MODE)},
+        {"name": "performance", "ok": True,
+         "detail": "optimistic=%s adaptive=%s parallel=%s audit_q=%d"
+                   % (performance.flags()["optimistic"],
+                      performance.flags()["adaptive_settle"],
+                      performance.flags()["parallel_detect"],
+                      (_AUDIT_WRITER.stats()["queued"]
+                       if _AUDIT_WRITER else 0))},
     ]
     return {"ok": all(c["ok"] for c in checks), "checks": checks,
             "account": info["tier"], "features": info["features"],
             "ram_mb": avelo_core.process_rss_mb(),
-            "ram_process": "agent"}
+            "ram_process": "agent",
+            "performance": {
+                "flags": performance.flags(),
+                "latency": performance.METRICS.summary(),
+                "audit": (_AUDIT_WRITER.stats()
+                          if _AUDIT_WRITER else {"queued": 0}),
+            }}
+
+
+@app.get("/metrics/latency")
+def metrics_latency(auth: dict = Depends(
+        require_capability("status"))):
+    """Latensi per tahap dan counter cache. Tanpa isi layar."""
+    engine = _LIVE_ENGINE
+    return {
+        "ok": True, "version": VERSION,
+        "flags": performance.flags(),
+        "latency": performance.METRICS.summary(),
+        "counters": performance.COUNTERS.summary(),
+        "ocr_timeout_ms": performance.ocr_timeout_ms(),
+        "live_state": (engine.performance_stats()
+                       if engine is not None else None),
+        "audit": (_AUDIT_WRITER.stats()
+                  if _AUDIT_WRITER else {"queued": 0}),
+    }
 
 
 class GuardScanRequest(BaseModel):
@@ -3772,7 +3876,8 @@ def _element_query(element):
         "runtime_id": element.get("runtime_id") or "",
         "name": element.get("name") or "",
         "role": element.get("role") or "",
-        "window_title": element.get("window_title") or "",
+        "window_title": element.get("_window_title")
+        or element.get("window_title") or "",
         "bounds": element.get("bounds") or {},
         "exact": True,
     }
@@ -3951,6 +4056,47 @@ def _popup_mask_regions():
     return [region] if region else []
 
 
+def _targeted_revalidate(target):
+    """Cari ulang satu elemen UIA, bukan seluruh pohon foreground.
+
+    Hanya elemen beridentitas automation_id atau runtime_id.
+    Tanpa identitas kuat, fallback snapshot penuh oleh engine.
+    """
+    if target.get("source") != "uia":
+        return None
+    if not (target.get("automation_id")
+            or target.get("runtime_id")):
+        return None
+    # Pohon foreground yang sama dengan snapshot. Jalur lama
+    # find_elements dari root semua jendela jatuh ke Win32 HWND
+    # dan tidak melihat tombol XAML, targeted selalu gagal di
+    # Windows lalu fallback snapshot penuh.
+    tree = ui_automation.live_tree(max_depth=8, max_elements=200)
+    if tree.get("source") != "uia":
+        return None
+    expected = target.get("_window_title") \
+        or target.get("window_title") or ""
+    live_title = (tree.get("window") or {}).get("title") or ""
+    if expected and live_title.lower() != expected.lower():
+        return None
+    matches = ui_automation.targeted_matches(
+        tree.get("elements") or [], target,
+        window_title=expected or live_title)
+    for match in matches:
+        match["window_title"] = expected or live_title
+        match["source"] = "uia"
+    settled = live_state.wait_settle(
+        _live_frame, quiet_ms=50, timeout_ms=350, poll_ms=40)
+    return {
+        "elements": matches,
+        "window": {"title": target.get("_window_title")
+                   or target.get("window_title") or ""},
+        "settled": bool(settled.get("settled")),
+        "changed_regions": settled.get("changed_regions") or [],
+        "changed_ratio": settled.get("changed_ratio") or 0.0,
+    }
+
+
 def _live_engine():
     global _LIVE_ENGINE
     if _LIVE_ENGINE is None:
@@ -3958,6 +4104,7 @@ def _live_engine():
             uia_provider=_live_uia, cdp_provider=_live_cdp,
             ocr_provider=_live_ocr, frame_provider=_live_frame,
             executor=_live_executor,
+            targeted_revalidator=_targeted_revalidate,
             mask_provider=_popup_mask_regions,
             security_mode=lambda: _security_mode_state()["mode"])
     return _LIVE_ENGINE
@@ -4000,7 +4147,7 @@ def _with_agent_state(payload, session):
 @app.get("/state")
 def state_read(since: Optional[int] = None, sources: str = "uia",
                max_depth: int = 8, max_elements: int = 100,
-               marks: bool = False,
+               marks: bool = False, refresh: bool = False,
                session: dict = Depends(require_session_or_owner("gui"))):
     """Live state: snapshot ringkas, atau delta sejak snapshot."""
     _require_license_feature("layered_detection")
@@ -4009,7 +4156,7 @@ def state_read(since: Optional[int] = None, sources: str = "uia",
     engine = _live_engine()
     kwargs = {"sources": wanted, "max_depth": max_depth,
               "max_elements": max_elements,
-              "include_marks": marks}
+              "include_marks": marks, "refresh": refresh}
     try:
         result = engine.delta(since, **kwargs) if since \
             else engine.snapshot(**kwargs)
@@ -4163,6 +4310,7 @@ def jobs_cancel(job_id: str,
 def stop_agent(session: dict = Depends(require_session_scope("admin"))):
     _enforce_session({"type": "agent.stop"}, session)
     audit("agent.stop", session["agent"], session["task"], session["source"])
+    flush_audit()
 
     def shutdown():
         time.sleep(0.5)
@@ -4593,6 +4741,7 @@ def audit_report_endpoint(lang: str = "", format: str = "md",
                               require_capability("audit"))):
     """Laporan audit ringkas. Fitur Pro full_access_audit."""
     _require_license_feature("full_access_audit")
+    flush_audit()
     language = lang if lang in ("en", "id") else i18n.language()
     summary = audit_report.summarize(
         audit_report.read_entries(AUDIT_FILE))
@@ -4610,6 +4759,7 @@ def audit_report_endpoint(lang: str = "", format: str = "md",
 @app.get("/audit")
 def audit_list(limit: int = 100,
                auth: dict = Depends(require_capability("audit"))):
+    flush_audit()
     limit = max(1, min(int(limit or 100), 1000))
     entries = []
     try:
@@ -4999,6 +5149,9 @@ def main() -> None:
     try:
         _server.run(sockets=sockets)
     finally:
+        flush_audit()
+        if _AUDIT_WRITER is not None:
+            _AUDIT_WRITER.close()
         try:
             if PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
                 PID_FILE.unlink(missing_ok=True)

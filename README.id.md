@@ -11,7 +11,7 @@ lewat Tailscale: screenshot, mouse, keyboard, shell, file, dan
 task queue dalam satu agent. Tanpa installer. Tanpa GUI terpisah.
 Python sudah termasuk di paket rilis.
 
-Versi 1.9.5. Sebelumnya bernama Agent Remote Controller.
+Versi 1.9.7. Sebelumnya bernama Agent Remote Controller.
 
 ## Bekerja dengan agent kamu
 
@@ -444,12 +444,52 @@ tetap berlaku di agent. Adapter tidak mencetak token.
 
 ## Performa
 
-![Chart performa Avelo](assets/avelo-performance.png)
+![Chart performa Avelo v1.9.7](assets/avelo-performance-v197.png)
 
-Diukur di laptop Windows asli, DESKTOP-3BNK6TC,
+Diukur di laptop Windows asli, Windows laptop.
+v1.9.7 diukur 17 Desember 2026, v1.9.6 pada
 15 Desember 2026. Angka jujur, termasuk kegagalan.
 Setiap versi mendapat chart ini, dibuat ulang oleh
 `scripts/benchmark_chart.py` hanya dari data terukur.
+Chart v1.9.6 tetap ada di `assets/avelo-performance.png`.
+
+Revalidasi targeted v1.9.7, sesi Windows final:
+
+| Pemeriksaan | Hasil | Waktu |
+|---|---|---|
+| Klik Calculator Seven lewat ref | 10/10 lulus | median act server 1.820 ms |
+| Waktu act, total server | rentang 1.468 sampai 2.219 ms | p95 2.125 ms |
+| Counter revalidasi targeted | success 11, failed 0, full_detect 0 | 10 klik + 1 set_text |
+| set_text Notepad | lulus, baca balik sama persis | termasuk counter di atas |
+| Baca delta | 711 sampai 752 B di sesi-sesi 1.9.7 | v1.9.6: 722 B, bukan klaim lebih kecil |
+| Doctor | 15/15, naik dari 14 cek di v1.9.6 | terbukti lebih awal di hari yang sama |
+
+Median itu bukan 150 ms. Median act server 1.820 ms
+dan p95 2.125 ms jauh di atas target 150 ms. Totalnya
+mencakup revalidasi UI Automation segar dan cek settle
+sinkron sebelum klik. Ini bukan klik buta dari cache,
+dan bukan instan.
+
+Build awal v1.9.7 di Windows gagal di jalur ini.
+Revalidasi targeted tidak pernah berhasil: counter
+success tetap 0. Klik awalnya gagal 10 dari 10 dengan
+409 stale_ref dan nol klik, lalu sesudah perbaikan
+fallback, klik lulus 10 dari 10 lewat fallback snapshot
+penuh, dengan median act klien 3.884 ms termasuk
+overhead proxy. Penyebabnya query targeted mencari di
+pohon window_title yang jatuh ke Win32 dan tidak bisa
+melihat elemen XAML. Perbaikannya menjalankan
+revalidasi targeted di pohon UI Automation foreground
+yang sama dengan snapshot, dengan pencocokan identitas
+ketat. Sesudah itu counter mencapai success 11 dengan
+failed 0 dan full_detect 0. Angka klien 3.884 ms dan
+angka server 1.820 ms diukur dengan metode berbeda,
+jadi bukan rasio speedup murni.
+
+Doctor 15/15, stale_ref nol klik, dan audit bersih
+terbukti lebih awal pada 17 Desember di build sebelum
+perbaikan targeted. Ketiganya tidak diulang di sesi
+targeted final.
 
 Uji ulang live state v1.9.6:
 
@@ -477,7 +517,8 @@ terbukti stale_ref nol klik di uji ulang. Isi set_text sama
 persis di Windows, tapi API memberi verify_failed palsu,
 dua kali. Baca balik sekarang runtime id lebih dulu, lalu
 sidik jari, akhiran newline editor ditoleransi. Sudah
-diperbaiki di tes. Uji ulang Windows masih menunggu.
+diperbaiki di tes, dan baca balik set_text lulus di
+Windows pada sesi v1.9.7 di atas.
 
 Versi sebelumnya:
 
@@ -487,7 +528,8 @@ Versi sebelumnya:
   lebih kecil dari screenshot penuh. GUI umum v1.9.1:
   77 aksi dalam 89,2 detik. Drag 1,4 sampai 1,6 detik.
 - Benchmark 10 langkah v1.9.5: 10/10 di Windows asli.
-- Suite tes: v1.9.5 264 lulus, v1.9.6 358 lulus.
+- Suite tes: v1.9.5 264 lulus, v1.9.6 358 lulus,
+  v1.9.7 374 lulus.
 
 ## Keamanan
 
@@ -521,7 +563,8 @@ Detail: [SECURITY.md](SECURITY.md).
 - [CHANGELOG.md](CHANGELOG.md): perubahan tiap versi
 - [SECURITY.md](SECURITY.md): aturan token dan akses
 - [BUILD-RUNTIME.md](BUILD-RUNTIME.md): paket rilis
-- [RELEASE-NOTES-v1.9.6.md](RELEASE-NOTES-v1.9.6.md): rilis ini
+- [RELEASE-NOTES-v1.9.7.md](RELEASE-NOTES-v1.9.7.md): rilis ini
+- [RELEASE-NOTES-v1.9.6.md](RELEASE-NOTES-v1.9.6.md): rilis sebelumnya
 - [Playbook/README.md](Playbook/README.md): playbook on-demand
 - [LICENSE](LICENSE): Apache License 2.0
 
@@ -564,3 +607,16 @@ sama dengan config, lisensi, dan pairing dipertahankan. Stop,
 tutup menu, buka `Start.bat` lagi untuk menerapkan in-place.
 Patch yang tidak lebih baru dari yang terpasang tidak
 ditawarkan lagi. Release stabil tetap lewat menu Update.
+
+## v1.9.7
+
+Kerja performa dengan cek keamanan tetap jalan. Ref dari
+cache direvalidasi di data segar sebelum klik, tidak
+pernah diklik buta. Adaptive settle, deteksi CDP dan UI
+tree paralel dengan fallback OCR, cache UI tree, antrean
+audit async, dan `GET /metrics/latency`. Doctor naik dari
+14 ke 15 cek. Suite tes: 374 lulus. Di Windows asli, klik
+targeted lulus 10/10 dengan counter success 11, median
+act server 1.820 ms dan p95 2.125 ms, sesudah build awal
+yang revalidasi targeted-nya tidak pernah berhasil dan
+klik hanya lulus lewat fallback snapshot penuh.

@@ -769,3 +769,55 @@ def live_tree(max_depth: int = 8, max_elements: int = 140,
     if errors:
         result["fallback_reason"] = "; ".join(errors)
     return result
+
+
+def targeted_matches(elements, target, window_title=""):
+    """Kandidat revalidasi targeted dari pohon foreground UIA.
+
+    Regresi Windows 17 Des 2026: targeted lama memakai
+    find_elements/get_tree(window_title) yang berjalan dari root
+    semua jendela, gagal melihat tombol XAML Calculator, lalu
+    jatuh ke Win32 HWND. Snapshot memakai pohon foreground.
+    Targeted sekarang memakai pohon yang sama.
+
+    Identitas berjenjang dan ketat: runtime_id persis, atau
+    automation_id+role+name+bounds persis, atau name+role+bounds
+    persis. Lebih dari satu kandidat dikembalikan apa adanya
+    supaya engine jatuh ke snapshot penuh, tidak ditebak.
+    """
+    expected = str(window_title or target.get("_window_title")
+                   or target.get("window_title") or "").strip()
+    pool = []
+    for element in elements or []:
+        if str(element.get("source") or "uia") != "uia":
+            continue
+        title = str(element.get("window_title") or "").strip()
+        if expected and title and title.lower() != expected.lower():
+            continue
+        pool.append(element)
+    if not pool:
+        return []
+    bounds = _rect_of(target)
+    def same_bounds(element):
+        rect = _rect_of(element)
+        return rect == bounds and bool(bounds["w"] and bounds["h"])
+    def same_name_role(element):
+        return (str(element.get("name") or "").strip().lower()
+                == str(target.get("name") or "").strip().lower()
+                and _role_key(element.get("role"))
+                == _role_key(target.get("role")))
+    runtime_id = str(target.get("runtime_id") or "")
+    if runtime_id:
+        hits = [e for e in pool
+                if str(e.get("runtime_id") or "") == runtime_id]
+        if hits:
+            return hits
+    automation_id = str(target.get("automation_id") or "")
+    if automation_id:
+        hits = [e for e in pool
+                if str(e.get("automation_id") or "").lower()
+                == automation_id.lower()
+                and same_name_role(e) and same_bounds(e)]
+        if hits:
+            return hits
+    return [e for e in pool if same_name_role(e) and same_bounds(e)]

@@ -266,7 +266,8 @@ def read_secret_json(path, restrict=None) -> dict:
 # ---------------------------------------------------------- Integritas
 CORE_FILES = ("agent.py", "menu.py", "agentctl.py", "license_client.py",
               "avelo_core.py", "update_checker.py", "dashboard.py",
-              "safety.py", "live_state.py", "crypto_hardening.py",
+              "safety.py", "live_state.py", "performance.py",
+              "detection.py", "crypto_hardening.py",
               "connor_client.py", "avelo_mcp.py")
 
 

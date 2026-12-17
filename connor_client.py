@@ -1,4 +1,4 @@
-"""Client helper Avelo v1.9.6.
+"""Client helper Avelo v1.9.7.
 
 Token dibaca dari argumen atau environment AVELO_TOKEN.
 AGENT_REMOTE_TOKEN tetap diterima untuk kompatibilitas.
@@ -312,7 +312,7 @@ class AgentClient:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Client Avelo v1.9.6")
+    parser = argparse.ArgumentParser(description="Client Avelo v1.9.7")
     parser.add_argument("base_url", help="Contoh http://100.x.x.x:8765")
     parser.add_argument("--agent", default="Connor")
     parser.add_argument("--task", default="Remote GUI")

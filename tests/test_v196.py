@@ -32,8 +32,8 @@ def profile_path(tmp_path):
 
 
 def test_version_196():
-    assert agent.VERSION == "1.9.6"
-    assert agentctl.VERSION == "1.9.6"
+    assert agent.VERSION == "1.9.7"
+    assert agentctl.VERSION == "1.9.7"
 
 
 def test_default_balanced_and_persistence(tmp_path):
@@ -117,6 +117,7 @@ def test_bebas_keeps_redaction_audit_emergency(tmp_path, monkeypatch):
                         lambda *a, **k: None)
     agent.audit("security_mode.change", "Owner", "", "local",
                 "mode=free token=abc123")
+    assert agent.flush_audit(timeout=5)
     entry = json.loads(audit_file.read_text().strip())
     assert entry["action"] == "security_mode.change"
     assert "abc123" not in entry["detail"]

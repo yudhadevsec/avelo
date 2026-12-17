@@ -31,8 +31,8 @@ def sample_ocr():
 
 
 def test_version_192():
-    assert agent.VERSION == "1.9.6"
-    assert agentctl.VERSION == "1.9.6"
+    assert agent.VERSION == "1.9.7"
+    assert agentctl.VERSION == "1.9.7"
 
 
 def test_ocr_parse_offset_and_scale():

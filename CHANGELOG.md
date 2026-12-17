@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.9.7
+
+- Performance upgrade with safety invariants kept. Ref cache
+  only speeds revalidation: fingerprint, bounds, window,
+  elevated, occluded, and settle are checked on fresh data
+  before any click. No blind optimistic click.
+- Targeted revalidation runs on the same foreground UI
+  Automation tree as the snapshot, with strict identity
+  matching. Early Windows builds searched a window-title
+  tree that fell back to Win32, missed XAML elements, and
+  never succeeded: the success counter stayed at 0, clicks
+  first failed 10 of 10 with 409 stale_ref and zero clicks,
+  then passed 10 of 10 only through full-snapshot fallback
+  at median client act 3,884 ms including proxy overhead.
+  After the fix, real Windows clicks passed 10/10 with
+  counter targeted_revalidate_success 11 (10 clicks plus
+  1 set_text), failed 0, full_detect 0.
+- Honest timing: median server act 1,820 ms, p95 2,125 ms,
+  range 1,468 to 2,219 ms. That is well above a 150 ms
+  target, because the total includes fresh UI Automation
+  revalidation and synchronous settle checks. The earlier
+  3,884 ms figure was client-side including proxy, so the
+  two numbers are not a pure speedup ratio.
+- Adaptive settle, parallel CDP and UI tree detection with
+  OCR fallback, UI tree cache with frame-diff invalidation,
+  async audit queue with flush on shutdown and emergency
+  stop, and `GET /metrics/latency`.
+- Doctor grows from 14 to 15 checks. Doctor 15/15,
+  stale_ref with zero clicks, and a clean audit were proven
+  on Windows earlier on 17 December 2026, before the
+  targeted fix, and were not repeated in the final targeted
+  session. Delta reads stayed at 711 to 752 B across 1.9.7
+  sessions against 722 B in 1.9.6, so no delta size claim.
+- Flags: `AVELO_OPTIMISTIC`, `AVELO_ADAPTIVE_SETTLE`,
+  `AVELO_PARALLEL_DETECT`, `AVELO_TREE_CACHE`,
+  `AVELO_ASYNC_AUDIT`. Permission decisions are never cached.
+  Only clients.json parsing is cached by mtime and size;
+  HMAC, nonce, RBAC, and Permission Type run per request.
+- Test suite: 374 passed, up from 358 in 1.9.6.
+  Benchmark chart: `assets/avelo-performance-v197.png`.
+
 ## 1.9.6
 
 - Download Patch menu for every user, no dev_mode needed.
